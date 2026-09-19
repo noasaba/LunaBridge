@@ -58,11 +58,13 @@ final class SVSyncVisibilityProvider implements AutoCloseable {
     }
 
     static boolean isPublic(SVSyncApi api, UUID playerId) {
-        return api.getVisibility(playerId) != com.noasaba.svsync.api.Visibility.HIDDEN;
+        return api.getVisibility(playerId) == com.noasaba.svsync.api.Visibility.PUBLIC;
     }
 
     private static Visibility map(com.noasaba.svsync.api.Visibility visibility) {
-        return visibility == com.noasaba.svsync.api.Visibility.HIDDEN ? Visibility.HIDDEN : Visibility.PUBLIC;
+        if (visibility == com.noasaba.svsync.api.Visibility.PUBLIC) return Visibility.PUBLIC;
+        if (visibility == com.noasaba.svsync.api.Visibility.HIDDEN) return Visibility.HIDDEN;
+        return Visibility.UNKNOWN;
     }
 
     @Override public void close() {

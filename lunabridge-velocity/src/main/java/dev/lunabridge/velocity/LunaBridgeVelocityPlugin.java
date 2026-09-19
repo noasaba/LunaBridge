@@ -51,6 +51,8 @@ public final class LunaBridgeVelocityPlugin {
     private final Set<UUID> connected = ConcurrentHashMap.newKeySet();
     private final Map<UUID, PlayerLocation> playerLocations = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> lastKnownPublic = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, String>> pendingInitialJoins = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, String>> pendingSwitches = new ConcurrentHashMap<>();
     private DiscordConnector discord;
     private Subscription subscription;
     private SeenPlayerStore seenPlayers;
@@ -143,11 +145,15 @@ public final class LunaBridgeVelocityPlugin {
         if (event.getPreviousServer().isEmpty()) {
             lastKnownPublic.remove(event.getPlayer().getUniqueId());
             connected.add(event.getPlayer().getUniqueId());
+            pendingInitialJoins.put(event.getPlayer().getUniqueId(), values);
             notifyJoinAfterSVSyncState(event.getPlayer().getUniqueId(), values, 0);
         } else {
             String from = event.getPreviousServer().orElseThrow().getServerInfo().getName();
-            if (!from.equals(to) && isPublic(event.getPlayer().getUniqueId())) {
-                discord.notification("server-switch", values(event.getPlayer().getUsername(), event.getPlayer().getUniqueId(), from, to));
+            if (!from.equals(to)) {
+                UUID playerId = event.getPlayer().getUniqueId();
+                lastKnownPublic.remove(playerId);
+                pendingSwitches.put(playerId, values(event.getPlayer().getUsername(), playerId, from, to));
+                notifySwitchAfterSVSyncState(playerId, 0);
             }
         }
     }
@@ -155,6 +161,8 @@ public final class LunaBridgeVelocityPlugin {
     @Subscribe public void disconnected(DisconnectEvent event) {
         boolean publiclyVisible = isPublicAtDisconnect(event.getPlayer().getUniqueId());
         playerLocations.remove(event.getPlayer().getUniqueId());
+        pendingInitialJoins.remove(event.getPlayer().getUniqueId());
+        pendingSwitches.remove(event.getPlayer().getUniqueId());
         lastKnownPublic.remove(event.getPlayer().getUniqueId());
         if (discord != null && connected.remove(event.getPlayer().getUniqueId()) && publiclyVisible) {
             discord.notification("quit", values(event.getPlayer().getUsername(), event.getPlayer().getUniqueId(), "", ""));
@@ -182,6 +190,8 @@ public final class LunaBridgeVelocityPlugin {
         connected.clear();
         playerLocations.clear();
         lastKnownPublic.clear();
+        pendingInitialJoins.clear();
+        pendingSwitches.clear();
     }
 
     private void closeBridge() {
@@ -198,12 +208,19 @@ public final class LunaBridgeVelocityPlugin {
     private void visibilityChanged(VisibilityChange change) {
         if (change.visibility() == com.noasaba.svsync.api.Visibility.HIDDEN) {
             lastKnownPublic.put(change.playerId(), false);
+            pendingInitialJoins.remove(change.playerId());
+            pendingSwitches.remove(change.playerId());
             return;
         }
         if (change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC) {
             lastKnownPublic.put(change.playerId(), true);
         }
+        if (shouldCompletePendingPresence(change)) {
+            proxy.getScheduler().buildTask(this, () -> deliverInitialJoin(change.playerId())).schedule();
+            proxy.getScheduler().buildTask(this, () -> deliverSwitch(change.playerId())).schedule();
+        }
         if (!shouldNotifyReappear(change)) return;
+        pendingInitialJoins.remove(change.playerId());
         proxy.getScheduler().buildTask(this, () -> {
             DiscordConnector connector = discord;
             PlayerLocation location = playerLocations.get(change.playerId());
@@ -217,24 +234,56 @@ public final class LunaBridgeVelocityPlugin {
         return change.connected() && change.isExplicitReappear();
     }
 
+    static boolean shouldCompletePendingPresence(VisibilityChange change) {
+        return change.connected() && change.previousVisibility() == com.noasaba.svsync.api.Visibility.UNKNOWN
+                && change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC;
+    }
+
     private void notifyJoinAfterSVSyncState(UUID playerId, Map<String, String> values, int attempt) {
         proxy.getScheduler().buildTask(this, () -> {
-            if (discord == null || !connected.contains(playerId)) return;
+            if (discord == null || !connected.contains(playerId) || !pendingInitialJoins.containsKey(playerId)) return;
             if (svsync != null && svsync.visibility(playerId) == SVSyncVisibilityProvider.Visibility.UNKNOWN) {
                 if (attempt < 4) notifyJoinAfterSVSyncState(playerId, values, attempt + 1);
                 return;
             }
-            if (!isPublic(playerId)) return;
-            discord.notification("login", values);
-            try {
-                if (seenPlayers != null && !seenPlayers.isSeen(playerId)
-                        && discord.notification("first-login", values)) {
-                    seenPlayers.markFirst(playerId);
-                }
-            } catch (IOException failure) {
-                logger.error("Could not persist first-login state", failure);
-            }
+            deliverInitialJoin(playerId);
         }).delay(400, TimeUnit.MILLISECONDS).schedule();
+    }
+
+    private void notifySwitchAfterSVSyncState(UUID playerId, int attempt) {
+        proxy.getScheduler().buildTask(this, () -> {
+            if (discord == null || !pendingSwitches.containsKey(playerId)) return;
+            if (svsync != null && svsync.visibility(playerId) == SVSyncVisibilityProvider.Visibility.UNKNOWN) {
+                if (attempt < 4) notifySwitchAfterSVSyncState(playerId, attempt + 1);
+                return;
+            }
+            deliverSwitch(playerId);
+        }).delay(400, TimeUnit.MILLISECONDS).schedule();
+    }
+
+    private void deliverSwitch(UUID playerId) {
+        DiscordConnector connector = discord;
+        Map<String, String> values = pendingSwitches.get(playerId);
+        PlayerLocation location = playerLocations.get(playerId);
+        if (connector == null || values == null || location == null
+                || !location.serverName().equals(values.get("server")) || !isPublic(playerId)) return;
+        if (pendingSwitches.remove(playerId, values)) connector.notification("server-switch", values);
+    }
+
+    private void deliverInitialJoin(UUID playerId) {
+        DiscordConnector connector = discord;
+        if (connector == null || !connected.contains(playerId) || !isPublic(playerId)) return;
+        Map<String, String> values = pendingInitialJoins.remove(playerId);
+        if (values == null) return;
+        connector.notification("login", values);
+        try {
+            if (seenPlayers != null && !seenPlayers.isSeen(playerId)
+                    && connector.notification("first-login", values)) {
+                seenPlayers.markFirst(playerId);
+            }
+        } catch (IOException failure) {
+            logger.error("Could not persist first-login state", failure);
+        }
     }
 
     private boolean isPublic(UUID playerId) {

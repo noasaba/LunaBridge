@@ -36,10 +36,14 @@ instances unless duplicate responses are intended.
 
 When SVSync is installed, LunaBridge obtains `SVSyncApi` from the `svsync`
 plugin instance and subscribes to its visibility transitions. `HIDDEN` players
-are excluded from automatic presence output; `PUBLIC` and not-yet-received
-`UNKNOWN` states remain public. A connected `HIDDEN -> PUBLIC` transition emits
-the normal login notification once, while initial `UNKNOWN -> PUBLIC` state
-does not duplicate the join notification. The subscription is closed with the
+are excluded from automatic presence output. `UNKNOWN` is also non-public
+until Paper delivers an explicit `PUBLIC` state; this prevents a vanished
+player from appearing in `!p` or automatic notifications during a server
+transfer. If a Paper server does not run SVSync Paper, its players remain
+non-public while SVSync Velocity is installed. A connected `HIDDEN -> PUBLIC` transition emits
+the normal login notification once. Initial `UNKNOWN -> PUBLIC` state
+completes a pending join without duplicating its notification, even if the
+state arrives after the short join retry window. The subscription is closed with the
 Velocity bridge lifecycle. The API remains compile-only and is never shaded.
 
 Multiple Discord channel IDs may map to the same stable LunaChat `ChannelId`; Minecraft messages fan out to every configured Discord destination.

@@ -99,11 +99,18 @@ class VelocitySettingsTest {
         assertTrue(!persisted.contains("discord.channels.1307767610976243722"));
     }
 
-    @Test void svsyncMakesOnlyVanishedPlayersNonPublic() {
+    @Test void svsyncRequiresConfirmedPublicStateBeforePresenceIsPublished() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(SVSyncVisibilityProvider.isPublic(state(false, false), playerId));
+        assertTrue(!SVSyncVisibilityProvider.isPublic(state(false, false), playerId));
         assertTrue(!SVSyncVisibilityProvider.isPublic(state(true, true), playerId));
         assertTrue(SVSyncVisibilityProvider.isPublic(state(true, false), playerId));
+        var logger = org.slf4j.LoggerFactory.getLogger("test");
+        assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN,
+                new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).visibility(playerId));
+        assertEquals(SVSyncVisibilityProvider.Visibility.HIDDEN,
+                new SVSyncVisibilityProvider(state(true, true), logger, ignored -> { }).visibility(playerId));
+        assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
+                new SVSyncVisibilityProvider(state(true, false), logger, ignored -> { }).visibility(playerId));
     }
 
     @Test void svsyncExplicitReappearIsTheOnlyVisibilityChangeThatAnnouncesLogin() {
@@ -114,6 +121,16 @@ class VelocitySettingsTest {
                 playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 2)));
         assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
                 playerId, Visibility.HIDDEN, Visibility.PUBLIC, false, "main", 3)));
+    }
+
+    @Test void initialPublicStateCompletesPendingPresenceButHiddenNeverDoes() {
+        UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+        assertTrue(LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
+                playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 1)));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
+                playerId, Visibility.UNKNOWN, Visibility.HIDDEN, true, "main", 2)));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
+                playerId, Visibility.HIDDEN, Visibility.PUBLIC, true, "main", 3)));
     }
 
     @Test void svsyncVisibilitySubscriptionIsClosed() {
