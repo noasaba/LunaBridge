@@ -25,6 +25,24 @@ If `doctor` reports an unknown or disabled mapping, remove it with
 `/lunabridge unmap <discord-channel-id>` and configure it again after the
 LunaChat channel is available.
 
+To let a player control their own automatic Discord presence notices, grant
+`lunabridge.notifications.toggle` on Velocity via LuckPerms:
+
+```text
+/lp user <player> permission set lunabridge.notifications.toggle true
+/lunabridge notifications off
+/lunabridge notifications status
+/lunabridge notifications on
+```
+
+The setting defaults to ON and is saved by UUID in `notification-opt-outs.txt`
+under the Velocity plugin data directory. OFF suppresses that player's login,
+first-login, server-switch, quit, and Vanish reappearance notices; it does not
+hide the player from `!p`, change chat relay, or change anyone else's notices.
+The first-login ledger is still updated for an opted-out player, so enabling
+notices later does not falsely announce a first login. Only the player with
+the permission can use this command; `lunabridge.admin` remains separate.
+
 On Velocity, LunaBridge starts its Discord gateway only after the Minecraft
 listener has bound successfully. A failed bind therefore cannot leave a
 Discord-only orphan. Listener close, proxy pre-shutdown, and proxy shutdown

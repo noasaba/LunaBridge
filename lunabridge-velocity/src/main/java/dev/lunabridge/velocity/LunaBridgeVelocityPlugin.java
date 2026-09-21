@@ -21,6 +21,7 @@ import com.velocitypowered.api.plugin.Dependency;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import dev.lunabridge.discord.AuthorityValidation;
 import dev.lunabridge.discord.BridgeAdministration;
@@ -45,6 +46,7 @@ import java.util.List;
         @Dependency(id = "lunachat", optional = false), @Dependency(id = "svsync", optional = true)})
 public final class LunaBridgeVelocityPlugin {
     static final String ADMIN_PERMISSION = "lunabridge.admin";
+    static final String NOTIFICATION_PERMISSION = "lunabridge.notifications.toggle";
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataDirectory;
@@ -56,6 +58,7 @@ public final class LunaBridgeVelocityPlugin {
     private DiscordConnector discord;
     private Subscription subscription;
     private SeenPlayerStore seenPlayers;
+    private volatile NotificationPreferenceStore notificationPreferences;
     private VelocitySettings settings;
     private LunaChatIntegrationApi api;
     private SVSyncVisibilityProvider svsync;
@@ -83,9 +86,10 @@ public final class LunaBridgeVelocityPlugin {
             AuthorityValidation.require(api, RuntimeRole.NETWORK_AUTHORITY);
             svsync = SVSyncVisibilityProvider.find(proxy, logger, this::visibilityChanged).orElse(null);
             if (svsync != null) logger.info("SVSync public presence filtering enabled.");
+            seenPlayers = new SeenPlayerStore(dataDirectory);
+            notificationPreferences = new NotificationPreferenceStore(dataDirectory);
             proxy.getCommandManager().register(proxy.getCommandManager().metaBuilder("lunabridge")
                     .plugin(this).build(), new AdministrationCommand());
-            seenPlayers = new SeenPlayerStore(dataDirectory);
             logger.info("LunaBridge initialized; Discord gateway will start after the Minecraft listener binds.");
         } catch (IOException | RuntimeException failure) {
             cleanup();
@@ -164,7 +168,8 @@ public final class LunaBridgeVelocityPlugin {
         pendingInitialJoins.remove(event.getPlayer().getUniqueId());
         pendingSwitches.remove(event.getPlayer().getUniqueId());
         lastKnownPublic.remove(event.getPlayer().getUniqueId());
-        if (discord != null && connected.remove(event.getPlayer().getUniqueId()) && publiclyVisible) {
+        if (discord != null && connected.remove(event.getPlayer().getUniqueId()) && publiclyVisible
+                && notificationsEnabled(event.getPlayer().getUniqueId())) {
             discord.notification("quit", values(event.getPlayer().getUsername(), event.getPlayer().getUniqueId(), "", ""));
         }
     }
@@ -182,6 +187,7 @@ public final class LunaBridgeVelocityPlugin {
         closeBridge();
         bridgeStarted = false;
         seenPlayers = null;
+        notificationPreferences = null;
         settings = null;
         api = null;
         if (svsync != null) try { svsync.close(); }
@@ -224,7 +230,8 @@ public final class LunaBridgeVelocityPlugin {
         proxy.getScheduler().buildTask(this, () -> {
             DiscordConnector connector = discord;
             PlayerLocation location = playerLocations.get(change.playerId());
-            if (connector == null || location == null || !connected.contains(change.playerId())) return;
+            if (connector == null || location == null || !connected.contains(change.playerId())
+                    || !notificationsEnabled(change.playerId())) return;
             connector.notification("login", values(location.playerName(), change.playerId(), "",
                     change.serverName().isBlank() ? location.serverName() : change.serverName()));
         }).schedule();
@@ -267,7 +274,8 @@ public final class LunaBridgeVelocityPlugin {
         PlayerLocation location = playerLocations.get(playerId);
         if (connector == null || values == null || location == null
                 || !location.serverName().equals(values.get("server")) || !isPublic(playerId)) return;
-        if (pendingSwitches.remove(playerId, values)) connector.notification("server-switch", values);
+        if (pendingSwitches.remove(playerId, values) && notificationsEnabled(playerId))
+            connector.notification("server-switch", values);
     }
 
     private void deliverInitialJoin(UUID playerId) {
@@ -275,6 +283,14 @@ public final class LunaBridgeVelocityPlugin {
         if (connector == null || !connected.contains(playerId) || !isPublic(playerId)) return;
         Map<String, String> values = pendingInitialJoins.remove(playerId);
         if (values == null) return;
+        if (!notificationsEnabled(playerId)) {
+            try {
+                if (seenPlayers != null) seenPlayers.markFirst(playerId);
+            } catch (IOException failure) {
+                logger.error("Could not persist first-login state", failure);
+            }
+            return;
+        }
         connector.notification("login", values);
         try {
             if (seenPlayers != null && !seenPlayers.isSeen(playerId)
@@ -293,6 +309,11 @@ public final class LunaBridgeVelocityPlugin {
         boolean publiclyVisible = visibility == SVSyncVisibilityProvider.Visibility.PUBLIC;
         lastKnownPublic.put(playerId, publiclyVisible);
         return publiclyVisible;
+    }
+
+    private boolean notificationsEnabled(UUID playerId) {
+        NotificationPreferenceStore preferences = notificationPreferences;
+        return preferences == null || preferences.isEnabled(playerId);
     }
 
     private boolean isPublicAtDisconnect(UUID playerId) {
@@ -337,12 +358,41 @@ public final class LunaBridgeVelocityPlugin {
     private final class AdministrationCommand implements SimpleCommand {
         @Override public void execute(Invocation invocation) {
             CommandSource source = invocation.source();
+            String[] arguments = invocation.arguments();
+            if (arguments.length > 0 && "notifications".equalsIgnoreCase(arguments[0])) {
+                if (!(source instanceof Player player) || !source.hasPermission(NOTIFICATION_PERMISSION)) {
+                    source.sendPlainMessage("You do not have permission to change notification settings.");
+                    return;
+                }
+                NotificationPreferenceStore preferences = notificationPreferences;
+                if (preferences == null) {
+                    source.sendPlainMessage("LunaBridge notification settings are unavailable.");
+                    return;
+                }
+                if (arguments.length == 1 || (arguments.length == 2 && "status".equalsIgnoreCase(arguments[1]))) {
+                    source.sendPlainMessage("Discord presence notifications: "
+                            + (preferences.isEnabled(player.getUniqueId()) ? "ON" : "OFF"));
+                    return;
+                }
+                if (arguments.length == 2 && ("on".equalsIgnoreCase(arguments[1]) || "off".equalsIgnoreCase(arguments[1]))) {
+                    boolean enabled = "on".equalsIgnoreCase(arguments[1]);
+                    try {
+                        preferences.setEnabled(player.getUniqueId(), enabled);
+                        source.sendPlainMessage("Discord presence notifications: " + (enabled ? "ON" : "OFF"));
+                    } catch (IOException failure) {
+                        logger.error("Could not persist Discord notification preference", failure);
+                        source.sendPlainMessage("Could not save notification settings; the previous setting remains active.");
+                    }
+                    return;
+                }
+                source.sendPlainMessage("Usage: /lunabridge notifications <on|off|status>");
+                return;
+            }
             boolean console = source instanceof ConsoleCommandSource;
             if (!isAdministrationAuthorized(console, !console && source.hasPermission(ADMIN_PERMISSION))) {
                 source.sendPlainMessage("You do not have permission to administer LunaBridge.");
                 return;
             }
-            String[] arguments = invocation.arguments();
             if (arguments.length == 1 && "doctor".equalsIgnoreCase(arguments[0])) {
                 BridgeAdministration.doctor(api, settings.discord, discord != null && discord.hasGateway(),
                         discord != null && discord.isReady()).forEach(invocation.source()::sendPlainMessage);
@@ -384,8 +434,16 @@ public final class LunaBridgeVelocityPlugin {
 
         @Override public List<String> suggest(Invocation invocation) {
             CommandSource source = invocation.source();
-            if (!(source instanceof ConsoleCommandSource) && !source.hasPermission(ADMIN_PERMISSION)) return List.of();
-            if (invocation.arguments().length <= 1) return List.of("doctor", "setup", "unmap");
+            boolean admin = isAdministrationAuthorized(source instanceof ConsoleCommandSource,
+                    source.hasPermission(ADMIN_PERMISSION));
+            boolean notifications = source instanceof Player && source.hasPermission(NOTIFICATION_PERMISSION);
+            if (invocation.arguments().length <= 1) {
+                if (admin && notifications) return List.of("doctor", "setup", "unmap", "notifications");
+                if (admin) return List.of("doctor", "setup", "unmap");
+                if (notifications) return List.of("notifications");
+            }
+            if (notifications && invocation.arguments().length == 2
+                    && "notifications".equalsIgnoreCase(invocation.arguments()[0])) return List.of("on", "off", "status");
             return List.of();
         }
     }
