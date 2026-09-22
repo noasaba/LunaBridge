@@ -54,11 +54,12 @@ instances unless duplicate responses are intended.
 
 When SVSync is installed, LunaBridge obtains `SVSyncApi` from the `svsync`
 plugin instance and subscribes to its visibility transitions. `HIDDEN` players
-are excluded from automatic presence output. `UNKNOWN` is also non-public
-until Paper delivers an explicit `PUBLIC` state; this prevents a vanished
-player from appearing in `!p` or automatic notifications during a server
-transfer. If a Paper server does not run SVSync Paper, its players remain
-non-public while SVSync Velocity is installed. A connected `HIDDEN -> PUBLIC` transition emits
+are excluded from automatic presence output. Join and server-switch notices
+wait briefly for an explicit state. If a healthy SVSync API still reports
+`UNKNOWN`, LunaBridge falls back to the player's last known visibility, or to
+the legacy visible behavior when no state has ever arrived. This prevents a
+missing state from permanently removing normal players from `!p` and login
+notices. An installed but unusable SVSync API remains fail-closed. A connected `HIDDEN -> PUBLIC` transition emits
 the normal login notification once. Initial `UNKNOWN -> PUBLIC` state
 completes a pending join without duplicating its notification, even if the
 state arrives after the short join retry window. The subscription is closed with the

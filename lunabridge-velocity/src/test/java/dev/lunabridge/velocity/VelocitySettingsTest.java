@@ -99,7 +99,7 @@ class VelocitySettingsTest {
         assertTrue(!persisted.contains("discord.channels.1307767610976243722"));
     }
 
-    @Test void svsyncRequiresConfirmedPublicStateBeforePresenceIsPublished() {
+    @Test void svsyncDistinguishesUnknownHiddenAndPublicState() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
         assertTrue(!SVSyncVisibilityProvider.isPublic(state(false, false), playerId));
         assertTrue(!SVSyncVisibilityProvider.isPublic(state(true, true), playerId));
@@ -111,6 +111,25 @@ class VelocitySettingsTest {
                 new SVSyncVisibilityProvider(state(true, true), logger, ignored -> { }).visibility(playerId));
         assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
                 new SVSyncVisibilityProvider(state(true, false), logger, ignored -> { }).visibility(playerId));
+    }
+
+    @Test void unavailableSvsyncApiIsNotOperational() {
+        var logger = org.slf4j.LoggerFactory.getLogger("test");
+        assertTrue(!new SVSyncVisibilityProvider(null, logger, ignored -> { }).isOperational());
+        assertTrue(new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).isOperational());
+    }
+
+    @Test void unknownVisibilityFallsBackWithoutRevealingKnownHiddenPlayers() {
+        assertTrue(LunaBridgeVelocityPlugin.isPublicState(true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(LunaBridgeVelocityPlugin.isPublicState(true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, true));
+        assertTrue(!LunaBridgeVelocityPlugin.isPublicState(true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, false));
+        assertTrue(!LunaBridgeVelocityPlugin.isPublicState(false,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(!LunaBridgeVelocityPlugin.isPublicState(true,
+                SVSyncVisibilityProvider.Visibility.HIDDEN, true));
     }
 
     @Test void svsyncExplicitReappearIsTheOnlyVisibilityChangeThatAnnouncesLogin() {

@@ -155,7 +155,6 @@ public final class LunaBridgeVelocityPlugin {
             String from = event.getPreviousServer().orElseThrow().getServerInfo().getName();
             if (!from.equals(to)) {
                 UUID playerId = event.getPlayer().getUniqueId();
-                lastKnownPublic.remove(playerId);
                 pendingSwitches.put(playerId, values(event.getPlayer().getUsername(), playerId, from, to));
                 notifySwitchAfterSVSyncState(playerId, 0);
             }
@@ -250,8 +249,10 @@ public final class LunaBridgeVelocityPlugin {
         proxy.getScheduler().buildTask(this, () -> {
             if (discord == null || !connected.contains(playerId) || !pendingInitialJoins.containsKey(playerId)) return;
             if (svsync != null && svsync.visibility(playerId) == SVSyncVisibilityProvider.Visibility.UNKNOWN) {
-                if (attempt < 4) notifyJoinAfterSVSyncState(playerId, values, attempt + 1);
-                return;
+                if (attempt < 4) {
+                    notifyJoinAfterSVSyncState(playerId, values, attempt + 1);
+                    return;
+                }
             }
             deliverInitialJoin(playerId);
         }).delay(400, TimeUnit.MILLISECONDS).schedule();
@@ -261,8 +262,10 @@ public final class LunaBridgeVelocityPlugin {
         proxy.getScheduler().buildTask(this, () -> {
             if (discord == null || !pendingSwitches.containsKey(playerId)) return;
             if (svsync != null && svsync.visibility(playerId) == SVSyncVisibilityProvider.Visibility.UNKNOWN) {
-                if (attempt < 4) notifySwitchAfterSVSyncState(playerId, attempt + 1);
-                return;
+                if (attempt < 4) {
+                    notifySwitchAfterSVSyncState(playerId, attempt + 1);
+                    return;
+                }
             }
             deliverSwitch(playerId);
         }).delay(400, TimeUnit.MILLISECONDS).schedule();
@@ -305,10 +308,18 @@ public final class LunaBridgeVelocityPlugin {
     private boolean isPublic(UUID playerId) {
         if (svsync == null) return true;
         SVSyncVisibilityProvider.Visibility visibility = svsync.visibility(playerId);
-        if (visibility == SVSyncVisibilityProvider.Visibility.UNKNOWN) return false;
-        boolean publiclyVisible = visibility == SVSyncVisibilityProvider.Visibility.PUBLIC;
+        boolean publiclyVisible = isPublicState(svsync.isOperational(), visibility, lastKnownPublic.get(playerId));
+        if (visibility == SVSyncVisibilityProvider.Visibility.UNKNOWN) return publiclyVisible;
         lastKnownPublic.put(playerId, publiclyVisible);
         return publiclyVisible;
+    }
+
+    static boolean isPublicState(boolean operational, SVSyncVisibilityProvider.Visibility visibility,
+                                 Boolean lastKnown) {
+        if (!operational) return false;
+        if (visibility == SVSyncVisibilityProvider.Visibility.PUBLIC) return true;
+        if (visibility == SVSyncVisibilityProvider.Visibility.HIDDEN) return false;
+        return lastKnown == null || lastKnown;
     }
 
     private boolean notificationsEnabled(UUID playerId) {
