@@ -162,14 +162,16 @@ public final class LunaBridgeVelocityPlugin {
     }
 
     @Subscribe public void disconnected(DisconnectEvent event) {
-        boolean publiclyVisible = isPublicAtDisconnect(event.getPlayer().getUniqueId());
-        playerLocations.remove(event.getPlayer().getUniqueId());
-        pendingInitialJoins.remove(event.getPlayer().getUniqueId());
-        pendingSwitches.remove(event.getPlayer().getUniqueId());
-        lastKnownPublic.remove(event.getPlayer().getUniqueId());
-        if (discord != null && connected.remove(event.getPlayer().getUniqueId()) && publiclyVisible
-                && notificationsEnabled(event.getPlayer().getUniqueId())) {
-            discord.notification("quit", values(event.getPlayer().getUsername(), event.getPlayer().getUniqueId(), "", ""));
+        UUID playerId = event.getPlayer().getUniqueId();
+        boolean publiclyVisible = isPublicAtDisconnect(playerId);
+        boolean wasTracked = connected.remove(playerId);
+        playerLocations.remove(playerId);
+        pendingInitialJoins.remove(playerId);
+        pendingSwitches.remove(playerId);
+        lastKnownPublic.remove(playerId);
+        DiscordConnector connector = discord;
+        if (connector != null && wasTracked && publiclyVisible && notificationsEnabled(playerId)) {
+            connector.notification("quit", values(event.getPlayer().getUsername(), playerId, "", ""));
         }
     }
 
@@ -308,8 +310,11 @@ public final class LunaBridgeVelocityPlugin {
     private boolean isPublic(UUID playerId) {
         if (svsync == null) return true;
         SVSyncVisibilityProvider.Visibility visibility = svsync.visibility(playerId);
+        if (visibility == SVSyncVisibilityProvider.Visibility.UNKNOWN) {
+            boolean fallback = isPublicState(svsync.isOperational(), visibility, null);
+            return lastKnownPublic.computeIfAbsent(playerId, ignored -> fallback);
+        }
         boolean publiclyVisible = isPublicState(svsync.isOperational(), visibility, lastKnownPublic.get(playerId));
-        if (visibility == SVSyncVisibilityProvider.Visibility.UNKNOWN) return publiclyVisible;
         lastKnownPublic.put(playerId, publiclyVisible);
         return publiclyVisible;
     }
@@ -361,9 +366,31 @@ public final class LunaBridgeVelocityPlugin {
     }
 
     private void captureConnectedPlayers() {
-        proxy.getAllPlayers().forEach(player -> player.getCurrentServer().ifPresent(server ->
-                playerLocations.put(player.getUniqueId(), new PlayerLocation(player.getUsername(),
-                        server.getServerInfo().getName()))));
+        proxy.getAllPlayers().forEach(player -> player.getCurrentServer().ifPresent(server -> {
+            UUID playerId = player.getUniqueId();
+            playerLocations.put(playerId, new PlayerLocation(player.getUsername(), server.getServerInfo().getName()));
+            connected.add(playerId);
+            isPublic(playerId);
+        }));
+    }
+
+    private String presenceDiagnostic() {
+        int published = 0;
+        int hidden = 0;
+        int unknown = 0;
+        for (UUID playerId : playerLocations.keySet()) {
+            SVSyncVisibilityProvider.Visibility state = svsync == null
+                    ? SVSyncVisibilityProvider.Visibility.PUBLIC : svsync.visibility(playerId);
+            if (state == SVSyncVisibilityProvider.Visibility.HIDDEN) hidden++;
+            else if (state == SVSyncVisibilityProvider.Visibility.UNKNOWN) unknown++;
+            if (isPublic(playerId)) published++;
+        }
+        String svsyncState = svsync == null ? "not installed"
+                : svsync.isOperational() ? "connected" : "API unavailable (fail-closed)";
+        return "Presence: proxy-online=" + proxy.getAllPlayers().size() + ", tracked=" + playerLocations.size()
+                + ", published=" + published + ", hidden=" + hidden + ", state-pending=" + unknown
+                + ", pending-login=" + pendingInitialJoins.size()
+                + ", pending-switch=" + pendingSwitches.size() + ", SVSync=" + svsyncState;
     }
 
     private final class AdministrationCommand implements SimpleCommand {
@@ -407,6 +434,7 @@ public final class LunaBridgeVelocityPlugin {
             if (arguments.length == 1 && "doctor".equalsIgnoreCase(arguments[0])) {
                 BridgeAdministration.doctor(api, settings.discord, discord != null && discord.hasGateway(),
                         discord != null && discord.isReady()).forEach(invocation.source()::sendPlainMessage);
+                invocation.source().sendPlainMessage(presenceDiagnostic());
                 return;
             }
             if (arguments.length == 3 && "setup".equalsIgnoreCase(arguments[0])) {

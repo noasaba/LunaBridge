@@ -13,6 +13,11 @@ discord.external-display-name-format=Discord:{username}
 
 Then run `lunabridge setup 123456789012345678 global` from the Velocity console or from a player with `lunabridge.admin`. The command resolves the name or alias once, requires external publishing, saves the stable UUID mapping, and applies it live. It reports the Discord test as queued only after confirming that JDA is ready, the channel is known, the bot can talk there, and the outbound queue accepted the operation. Run `lunabridge doctor` to inspect API role/version, LunaChat network status, token presence, Discord readiness, and every mapping. Network `READY` is `OK`, `RELOADING` is `WAIT`, and all degraded or stopping states are `FAIL`. Both commands require `lunabridge.admin` for players; the console is always authorized. `doctor` reports only whether a token is configured, never its value.
 
+The final `Presence` line compares Velocity's online count with LunaBridge's
+tracked and published counts. It also shows SVSync HIDDEN/UNKNOWN counts and
+pending login/switch notices, helping identify whether a low `!p` count comes
+from missing player tracking or missing SVSync state.
+
 When Velocity runs under systemd, its standard input is normally unavailable after startup. Grant the permission through LuckPerms (or an equivalent Velocity permission provider), then run the commands in game:
 
 ```text
