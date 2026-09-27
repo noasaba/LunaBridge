@@ -178,6 +178,18 @@ public final class DiscordConnector implements AutoCloseable {
                 ? settings.option("discord.notifications.first-login-role-id", "").trim() : "";
         boolean allowRole = roleId.matches("[0-9]{5,32}");
         String text = format(template, placeholders);
+        if ("first-login".equals(type)) {
+            String mainChannelId = settings.option("discord.notifications.channel-id", "").trim();
+            if (mainChannelId.matches("[0-9]{5,32}") && !mainChannelId.equals(channelId)) {
+                boolean mainAccepted = send(DiscordText.suppressMentions(text), mainChannelId, false);
+                String mentionText = allowRole ? "<@&" + roleId + "> " + text : text;
+                boolean mentionAccepted = send(allowRole
+                                ? DiscordText.suppressMentionsExceptLeadingRole(mentionText)
+                                : DiscordText.suppressMentions(mentionText),
+                        channelId, allowRole);
+                return mainAccepted && mentionAccepted;
+            }
+        }
         if (allowRole) text = "<@&" + roleId + "> " + text;
         return send(allowRole ? DiscordText.suppressMentionsExceptLeadingRole(text) : DiscordText.suppressMentions(text),
                 channelId, allowRole);

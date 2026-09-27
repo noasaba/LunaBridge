@@ -9,7 +9,7 @@
 | LunaChat Paper / Velocity | `4.0.0-SNAPSHOT` |
 | LunaChat Integration API | `1.0.0-SNAPSHOT`（API major 1） |
 | LunaChat network wire | `2`（`lunachat:network_v2`） |
-| LunaBridge Paper / Velocity | `0.3.0-beta.27` |
+| LunaBridge Paper / Velocity | `0.3.0-beta.28` |
 | LunaBridge config schema | `5` |
 | Java | `25` |
 | Paper API | `26.2` |
@@ -54,7 +54,7 @@ Paper
 Paperの`plugins`へ次の2本を入れます。
 
 - `LunaChat.jar`
-- `lunabridge-paper-standalone-0.3.0-beta.27.jar`
+- `lunabridge-paper-standalone-0.3.0-beta.28.jar`
 
 この構成ではLunaChatの`integration.sharePass`を空にします。
 
@@ -75,7 +75,7 @@ Paper backend A/B/...
 Velocityの`plugins`へ次の2本を入れます。
 
 - `LunaChat-Velocity.jar`
-- `lunabridge-velocity-0.3.0-beta.27.jar`
+- `lunabridge-velocity-0.3.0-beta.28.jar`
 
 各Paper backendの`plugins`へ次の1本だけを入れます。
 
@@ -267,7 +267,7 @@ Velocity版では次を利用できます。
 
 ### 5.4 参加・退出などの通知
 
-LunaBridgeはstartup、shutdown、join/login、quit、first-login、server-switch通知を設定できます。Velocity版では必要に応じて通知先channel IDとfirst-login時のrole IDも指定できます。通知テンプレートは`{player}`または`{{player}}`などのplaceholderを利用します。
+LunaBridgeはstartup、shutdown、join/login、quit、first-login、server-switch通知を設定できます。Velocity版では必要に応じて通知先channel IDとfirst-login時のrole IDも指定できます。first-loginは通常の通知チャンネルにも投稿し、設定された専用チャンネルにはrole mention付きで投稿します。両方が同じチャンネルの場合は1回だけ投稿します。通知テンプレートは`{player}`または`{{player}}`などのplaceholderを利用します。
 
 ## 6. LunaChatの主なコマンド
 
@@ -564,7 +564,7 @@ rollback時は停止した状態でbackupと対応するJARを戻します。将
 | --- | --- | --- |
 | `LunaChat.jar` | Paper | Minecraft chat本体、standalone authorityまたはnetwork edge |
 | `LunaChat-Velocity.jar` | Velocity | network authority、API provider |
-| `lunabridge-paper-standalone-0.3.0-beta.27.jar` | standalone Paperのみ | Discord connector |
-| `lunabridge-velocity-0.3.0-beta.27.jar` | Velocityのみ | network構成のDiscord connector |
+| `lunabridge-paper-standalone-0.3.0-beta.28.jar` | standalone Paperのみ | Discord connector |
+| `lunabridge-velocity-0.3.0-beta.28.jar` | Velocityのみ | network構成のDiscord connector |
 
 迷った場合は、単体PaperならPaper用2本、Velocity networkならVelocity用2本と各Paper用`LunaChat.jar`だけを配置してください。
