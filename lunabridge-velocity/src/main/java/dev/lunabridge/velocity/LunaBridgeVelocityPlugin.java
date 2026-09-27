@@ -319,6 +319,12 @@ public final class LunaBridgeVelocityPlugin {
         return publiclyVisible;
     }
 
+    private boolean isListedAsPublic(UUID playerId) {
+        if (svsync == null) return true;
+        if (!svsync.isOperational()) return false;
+        return svsync.visibility(playerId) == SVSyncVisibilityProvider.Visibility.PUBLIC;
+    }
+
     static boolean isPublicState(boolean operational, SVSyncVisibilityProvider.Visibility visibility,
                                  Boolean lastKnown) {
         if (!operational) return false;
@@ -346,7 +352,7 @@ public final class LunaBridgeVelocityPlugin {
 
     private List<String> publicPlayerNames() {
         return playerLocations.entrySet().stream()
-                .filter(entry -> isPublic(entry.getKey()))
+                .filter(entry -> isListedAsPublic(entry.getKey()))
                 .map(entry -> entry.getValue().playerName()).toList();
     }
 
@@ -357,7 +363,7 @@ public final class LunaBridgeVelocityPlugin {
     private List<PlayerDirectory.PlayerGroup> publicPlayersByServer() {
         Map<String, List<String>> grouped = new TreeMap<>();
         playerLocations.forEach((playerId, location) -> {
-            if (isPublic(playerId)) {
+            if (isListedAsPublic(playerId)) {
                 grouped.computeIfAbsent(location.serverName(), ignored -> new ArrayList<>()).add(location.playerName());
             }
         });
@@ -383,7 +389,7 @@ public final class LunaBridgeVelocityPlugin {
                     ? SVSyncVisibilityProvider.Visibility.PUBLIC : svsync.visibility(playerId);
             if (state == SVSyncVisibilityProvider.Visibility.HIDDEN) hidden++;
             else if (state == SVSyncVisibilityProvider.Visibility.UNKNOWN) unknown++;
-            if (isPublic(playerId)) published++;
+            if (isListedAsPublic(playerId)) published++;
         }
         String svsyncState = svsync == null ? "not installed"
                 : svsync.isOperational() ? "connected" : "API unavailable (fail-closed)";
