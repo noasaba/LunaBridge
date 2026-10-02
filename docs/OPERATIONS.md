@@ -63,8 +63,9 @@ are excluded from automatic presence output. Join and server-switch notices
 wait briefly for an explicit state. If a healthy SVSync API still reports
 `UNKNOWN`, LunaBridge falls back to the player's last known visibility, or to
 the legacy visible behavior when no state has ever arrived. This prevents a
-missing state from permanently removing normal players from `!p` and login
-notices. An installed but unusable SVSync API remains fail-closed. A connected `HIDDEN -> PUBLIC` transition emits
+missing state from permanently removing normal players from `!p`, counts, and
+login notices. `HIDDEN` remains excluded. An installed but unusable SVSync API
+remains fail-closed. A connected `HIDDEN -> PUBLIC` transition emits
 the normal login notification once. Initial `UNKNOWN -> PUBLIC` state
 completes a pending join without duplicating its notification, even if the
 state arrives after the short join retry window. The subscription is closed with the
