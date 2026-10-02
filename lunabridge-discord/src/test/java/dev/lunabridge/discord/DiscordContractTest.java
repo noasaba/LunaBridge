@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.lang.reflect.Proxy;
@@ -230,6 +231,31 @@ class DiscordContractTest {
         assertEquals("text", DiscordConnector.externalContent("text", List.of()));
     }
 
+    @Test void externalContentKeepsBoundaryLengthUrlWithoutThrowingOrTruncatingIt() {
+        String url = "https://x/" + "a".repeat(DiscordText.MAX_LENGTH - "https://x/".length());
+        assertEquals(DiscordText.MAX_LENGTH, url.length());
+        assertEquals(url, DiscordConnector.externalContent("caption", List.of(url)));
+        assertEquals(url, DiscordConnector.externalContent("caption", List.of(url, "https://x/too-long")));
+    }
+
+    @Test void formatDoesNotExpandPlaceholdersInsideInsertedValues() {
+        Map<String, String> placeholders = new java.util.LinkedHashMap<>();
+        placeholders.put("message", "literal {username} and {{username}}");
+        placeholders.put("username", "Alice");
+        assertEquals("literal {username} and {{username}}", DiscordConnector.format("{message}", placeholders));
+        assertEquals("{{unknown}} Alice", DiscordConnector.format("{{unknown}} {username}", placeholders));
+    }
+
+    @Test void playersModesIgnoreSurroundingWhitespaceConsistently() {
+        DiscordSettings settings = new DiscordSettings("", Map.of(), Map.of(
+                "discord.commands.players.mode", "both "));
+        assertTrue(DiscordConnector.textPlayersEnabled(settings));
+        assertTrue(DiscordConnector.playersSlashEnabled(settings));
+        settings = new DiscordSettings("", Map.of(), Map.of("discord.commands.players.mode", " text\t"));
+        assertTrue(DiscordConnector.textPlayersEnabled(settings));
+        assertFalse(DiscordConnector.playersSlashEnabled(settings));
+    }
+
     @Test void externalPublishDiagnosticsCorrelateAdmissionWithoutLoggingContent() {
         var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
                 new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
@@ -349,6 +375,39 @@ class DiscordContractTest {
                 "hello", Instant.now(), Duration.ofMinutes(5));
         assertTrue(queue.submit(request));
         assertEquals(1, attempts.get());
+        assertEquals(0, queue.pendingCount());
+        queue.close();
+    }
+
+    @Test void pendingPublishExpiresEvenWhenStageNeverCompletesAndLateCompletionCannotRemoveNewEntry()
+            throws Exception {
+        var executor = Executors.newSingleThreadScheduledExecutor();
+        var stages = new java.util.concurrent.CopyOnWriteArrayList<CompletableFuture<
+                com.github.ucchyocean.lunachat.api.ExternalPublishResult>>();
+        var queue = new BoundedPublishRetryQueue(1, 5, request -> {
+            CompletableFuture<com.github.ucchyocean.lunachat.api.ExternalPublishResult> stage = new CompletableFuture<>();
+            stages.add(stage);
+            return stage;
+        }, executor, Clock.systemUTC());
+        var identity = new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "123");
+        var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"), identity,
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.External("lunabridge:discord", "456", "Alice"),
+                "hello", Instant.now(), Duration.ofSeconds(1));
+        assertTrue(queue.submit(request));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (queue.pendingCount() != 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(0, queue.pendingCount());
+
+        var replacement = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                request.channelId(), identity, request.author(), "replacement", Instant.now(), Duration.ofSeconds(5));
+        assertTrue(queue.submit(replacement));
+        assertEquals(2, stages.size());
+        stages.get(0).complete(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED, java.util.UUID.randomUUID(), false, "ACCEPTED"));
+        assertEquals(1, queue.pendingCount());
+        stages.get(1).complete(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED, java.util.UUID.randomUUID(), false, "ACCEPTED"));
         assertEquals(0, queue.pendingCount());
         queue.close();
     }

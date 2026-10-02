@@ -20,7 +20,7 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
         CompletionStage<ExternalPublishResult> publish(ExternalMessageRequest request);
     }
 
-    private record Pending(ExternalMessageRequest request, int attempts) { }
+    private record Pending(ExternalMessageRequest request, int attempts, Object generation) { }
 
     private final int capacity;
     private final int maxAttempts;
@@ -42,11 +42,20 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
 
     public boolean submit(ExternalMessageRequest request) {
         String key = key(request);
+        Object generation = new Object();
         synchronized (this) {
             if (closed || pending.containsKey(key) || pending.size() >= capacity) return false;
-            pending.put(key, new Pending(request, 0));
+            pending.put(key, new Pending(request, 0, generation));
         }
-        attempt(key);
+        long expiryMillis = Math.max(1L, Duration.between(Instant.now(clock),
+                request.createdAt().plus(request.requestedLifetime())).toMillis());
+        try {
+            executor.schedule(() -> expire(key, generation), expiryMillis, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            remove(key, generation);
+            return false;
+        }
+        attempt(key, generation);
         return true;
     }
 
@@ -60,30 +69,30 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
         executor.shutdownNow();
     }
 
-    private void attempt(String key) {
+    private void attempt(String key, Object generation) {
         Pending current;
         synchronized (this) {
             current = pending.get(key);
-            if (closed || current == null) return;
+            if (closed || current == null || current.generation() != generation) return;
             if (expired(current.request())) { pending.remove(key); return; }
-            pending.put(key, new Pending(current.request(), current.attempts() + 1));
+            pending.put(key, new Pending(current.request(), current.attempts() + 1, generation));
         }
         CompletionStage<ExternalPublishResult> stage;
         try {
             stage = publisher.publish(current.request());
         } catch (RuntimeException failure) {
-            complete(key, null, failure);
+            complete(key, generation, null, failure);
             return;
         }
-        stage.whenComplete((result, failure) -> complete(key, result, failure));
+        stage.whenComplete((result, failure) -> complete(key, generation, result, failure));
     }
 
-    private void complete(String key, ExternalPublishResult result, Throwable failure) {
+    private void complete(String key, Object generation, ExternalPublishResult result, Throwable failure) {
         Pending current;
         long delayMillis;
         synchronized (this) {
             current = pending.get(key);
-            if (closed || current == null) return;
+            if (closed || current == null || current.generation() != generation) return;
             boolean successful = failure == null && result != null
                     && (result.status() == com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED
                     || result.status() == com.github.ucchyocean.lunachat.api.PublishStatus.DUPLICATE);
@@ -100,7 +109,20 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
             if (remaining.isNegative() || remaining.isZero()) { pending.remove(key); return; }
             delayMillis = Math.min(delayMillis, Math.max(1L, remaining.toMillis()));
         }
-        executor.schedule(() -> attempt(key), delayMillis, TimeUnit.MILLISECONDS);
+        try {
+            executor.schedule(() -> attempt(key, generation), delayMillis, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            remove(key, generation);
+        }
+    }
+
+    private void expire(String key, Object generation) {
+        remove(key, generation);
+    }
+
+    private synchronized void remove(String key, Object generation) {
+        Pending current = pending.get(key);
+        if (current != null && current.generation() == generation) pending.remove(key);
     }
 
     private boolean expired(ExternalMessageRequest request) {

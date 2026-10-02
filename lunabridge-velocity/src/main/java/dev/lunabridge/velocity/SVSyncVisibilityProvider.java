@@ -17,6 +17,7 @@ final class SVSyncVisibilityProvider implements AutoCloseable {
     private final Logger logger;
     private final SVSyncSubscription subscription;
     private final AtomicBoolean lookupFailureLogged = new AtomicBoolean();
+    private final AtomicBoolean lookupFailed = new AtomicBoolean();
 
     SVSyncVisibilityProvider(SVSyncApi api, Logger logger, Consumer<VisibilityChange> listener) {
         this.api = api;
@@ -50,6 +51,7 @@ final class SVSyncVisibilityProvider implements AutoCloseable {
         try {
             return map(api.getVisibility(playerId));
         } catch (RuntimeException failure) {
+            lookupFailed.set(true);
             if (lookupFailureLogged.compareAndSet(false, true)) {
                 logger.warn("SVSync state lookup failed; treating unavailable state as non-public.", failure);
             }
@@ -58,7 +60,7 @@ final class SVSyncVisibilityProvider implements AutoCloseable {
     }
 
     boolean isOperational() {
-        return api != null;
+        return api != null && !lookupFailed.get();
     }
 
     static boolean isPublic(SVSyncApi api, UUID playerId) {

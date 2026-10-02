@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
@@ -292,12 +293,18 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     static String externalContent(String messageContent, List<String> imageUrls) {
-        String urls = imageUrls.stream().filter(url -> !url.isBlank()).distinct()
-                .collect(java.util.stream.Collectors.joining(" "));
+        StringBuilder safeUrls = new StringBuilder();
+        for (String url : imageUrls.stream().filter(value -> !value.isBlank()).distinct().toList()) {
+            int separatorLength = safeUrls.isEmpty() ? 0 : 1;
+            if (url.length() > DiscordText.MAX_LENGTH - safeUrls.length() - separatorLength) continue;
+            if (separatorLength != 0) safeUrls.append(' ');
+            safeUrls.append(url);
+        }
+        String urls = safeUrls.toString();
         if (urls.isEmpty()) return DiscordText.fit(messageContent);
         if (messageContent.isBlank()) return DiscordText.fit(urls);
-        if (urls.length() >= DiscordText.MAX_LENGTH) return DiscordText.fit(urls);
         int messageLimit = DiscordText.MAX_LENGTH - urls.length() - 1;
+        if (messageLimit < 1) return urls;
         return DiscordText.fit(messageContent, messageLimit) + " " + urls;
     }
 
@@ -473,13 +480,13 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     public static boolean textPlayersEnabled(DiscordSettings settings) {
-        String mode = settings.option("discord.commands.players.mode", "both").toLowerCase();
+        String mode = settings.option("discord.commands.players.mode", "both").trim().toLowerCase(Locale.ROOT);
         return Boolean.parseBoolean(settings.option("discord.text-commands.enabled", "true"))
                 && ("text".equals(mode) || "both".equals(mode));
     }
 
     public static boolean playersSlashEnabled(DiscordSettings settings) {
-        String mode = settings.option("discord.commands.players.mode", "both").toLowerCase();
+        String mode = settings.option("discord.commands.players.mode", "both").trim().toLowerCase(Locale.ROOT);
         return "slash".equals(mode) || "both".equals(mode);
     }
 
@@ -487,13 +494,26 @@ public final class DiscordConnector implements AutoCloseable {
         return settings.discordChannelToLunaChatChannelId().containsKey(channelId);
     }
 
-    private static String format(String template, Map<String, String> placeholders) {
-        String result = template;
-        for (Map.Entry<String, String> entry : placeholders.entrySet()) {
-            result = result.replace("{{" + entry.getKey() + "}}", entry.getValue())
-                    .replace("{" + entry.getKey() + "}", entry.getValue());
+    static String format(String template, Map<String, String> placeholders) {
+        StringBuilder result = new StringBuilder(template.length());
+        for (int index = 0; index < template.length();) {
+            boolean doubled = template.startsWith("{{", index);
+            if (doubled || template.charAt(index) == '{') {
+                int keyStart = index + (doubled ? 2 : 1);
+                String closing = doubled ? "}}" : "}";
+                int keyEnd = template.indexOf(closing, keyStart);
+                if (keyEnd >= 0) {
+                    String replacement = placeholders.get(template.substring(keyStart, keyEnd));
+                    if (replacement != null) {
+                        result.append(replacement);
+                        index = keyEnd + closing.length();
+                        continue;
+                    }
+                }
+            }
+            result.append(template.charAt(index++));
         }
-        return result;
+        return result.toString();
     }
 
     private static String authorName(AcceptedMessage message) {

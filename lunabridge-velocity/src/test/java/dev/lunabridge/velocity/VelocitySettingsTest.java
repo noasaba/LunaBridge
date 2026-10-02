@@ -119,6 +119,25 @@ class VelocitySettingsTest {
         assertTrue(new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).isOperational());
     }
 
+    @Test void runtimeVisibilityLookupFailureMakesSvsyncFailClosed() {
+        var provider = new SVSyncVisibilityProvider(new SVSyncApi() {
+            @Override public boolean hasState(UUID playerId) { return false; }
+            @Override public boolean isVanished(UUID playerId) { return false; }
+            @Override public com.noasaba.svsync.api.Visibility getVisibility(UUID playerId) {
+                throw new IllegalStateException("synthetic lookup failure");
+            }
+            @Override public com.noasaba.svsync.api.SVSyncSubscription addVisibilityListener(
+                    com.noasaba.svsync.api.VisibilityListener listener) { return () -> { }; }
+        }, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { });
+        UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+        assertTrue(provider.isOperational());
+        assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN, provider.visibility(playerId));
+        assertTrue(!provider.isOperational());
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, provider.isOperational(),
+                provider.visibility(playerId), true));
+        provider.close();
+    }
+
     @Test void unknownVisibilityFallsBackWithoutRevealingKnownHiddenPlayers() {
         assertTrue(LunaBridgeVelocityPlugin.isPublicState(true,
                 SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
