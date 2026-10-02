@@ -320,7 +320,14 @@ public final class LunaBridgeVelocityPlugin {
     }
 
     private boolean isListedAsPublic(UUID playerId) {
-        return isPublic(playerId);
+        if (svsync == null) return true;
+        return shouldListPlayer(true, svsync.isOperational(), svsync.visibility(playerId),
+                lastKnownPublic.get(playerId));
+    }
+
+    static boolean shouldListPlayer(boolean svsyncInstalled, boolean apiOperational,
+                                    SVSyncVisibilityProvider.Visibility visibility, Boolean lastKnownPublic) {
+        return !svsyncInstalled || isPublicState(apiOperational, visibility, lastKnownPublic);
     }
 
     static boolean isPublicState(boolean operational, SVSyncVisibilityProvider.Visibility visibility,

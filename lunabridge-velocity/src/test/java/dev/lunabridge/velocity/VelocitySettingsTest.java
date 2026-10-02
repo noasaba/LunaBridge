@@ -132,6 +132,23 @@ class VelocitySettingsTest {
                 SVSyncVisibilityProvider.Visibility.HIDDEN, true));
     }
 
+    @Test void playerListUsesTheDocumentedSvsyncVisibilityFallbackPolicy() {
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(false, false,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, false,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.PUBLIC, null));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.HIDDEN, true));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, true));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, false));
+    }
+
     @Test void svsyncExplicitReappearIsTheOnlyVisibilityChangeThatAnnouncesLogin() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
         assertTrue(LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
