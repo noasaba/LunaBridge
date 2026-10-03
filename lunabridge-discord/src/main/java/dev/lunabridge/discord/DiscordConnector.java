@@ -4,6 +4,7 @@ import com.github.ucchyocean.lunachat.api.AcceptedMessage;
 import com.github.ucchyocean.lunachat.api.ExternalMessageRequest;
 import com.github.ucchyocean.lunachat.api.ExternalPublishResult;
 import com.github.ucchyocean.lunachat.api.LunaChatIntegrationApi;
+import com.github.ucchyocean.lunachat.api.MessageGateway;
 import com.github.ucchyocean.lunachat.api.MessageAuthor;
 import com.github.ucchyocean.lunachat.api.OriginKind;
 import net.dv8tion.jda.api.JDA;
@@ -31,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,6 +46,8 @@ public final class DiscordConnector implements AutoCloseable {
     private static final int MAX_OUTBOUND = 256;
     private static final int MAX_PUBLISH_PENDING = 256;
     private static final int MAX_PUBLISH_ATTEMPTS = 5;
+    private static final Method SOURCE_LANGUAGE_PUBLISH_METHOD =
+            resolveSourceLanguagePublishMethod(MessageGateway.class);
 
     private final LunaChatIntegrationApi lunaChat;
     private final PlayerDirectory players;
@@ -52,6 +57,7 @@ public final class DiscordConnector implements AutoCloseable {
     private final MessageReceiptCache receipts = new MessageReceiptCache(4_096, Duration.ofHours(24), Clock.systemUTC());
     private final AtomicInteger outboundInFlight = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean legacyLanguageWarningLogged = new AtomicBoolean();
     private final Object completionMonitor = new Object();
     private final List<PendingOutbound> pendingUntilReady = new ArrayList<>();
     private final ScheduledExecutorService retryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -249,17 +255,30 @@ public final class DiscordConnector implements AutoCloseable {
                     new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", event.getMessageId()),
                     new MessageAuthor.External("lunabridge:discord", event.getAuthor().getId(), displayName),
                     content, Instant.now(), Duration.ofMinutes(5));
-            if (!publishRetries.submit(request)) logger.warn("LunaBridge Discord publish queue is full or closing");
+            String sourceLanguage = settings.sourceLanguageForDiscordChannel(
+                    mappedDiscordChannelId(settings, event.getChannel().getId(), parentChannelId(event)));
+            if (!publishRetries.submit(request, sourceLanguage)) logger.warn("LunaBridge Discord publish queue is full or closing");
         } catch (IllegalArgumentException invalid) {
             logger.warn("Rejected invalid Discord bridge message: {}", invalid.getMessage());
         }
     }
 
-    private CompletionStage<ExternalPublishResult> publishExternalWithDiagnostics(ExternalMessageRequest request) {
-        logger.info("LunaBridge external publish request: {}", externalPublishRequestDiagnostic(request));
+    private CompletionStage<ExternalPublishResult> publishExternalWithDiagnostics(
+            ExternalMessageRequest request, String sourceLanguage) {
+        logger.info("LunaBridge external publish request: {} sourceLanguage={}",
+                externalPublishRequestDiagnostic(request), sourceLanguage.isBlank() ? "unspecified" : sourceLanguage);
         CompletionStage<ExternalPublishResult> stage;
         try {
-            stage = lunaChat.messages().publishExternal(request);
+            Method languageMethod = SOURCE_LANGUAGE_PUBLISH_METHOD;
+            if (languageMethod == null) {
+                if (!sourceLanguage.isBlank() && legacyLanguageWarningLogged.compareAndSet(false, true)) {
+                    logger.warn("LunaChat API {} does not support Discord source-language; messages will be published without translation metadata",
+                            lunaChat.apiVersion());
+                }
+                stage = lunaChat.messages().publishExternal(request);
+            } else {
+                stage = publishExternalWithLanguage(lunaChat.messages(), request, sourceLanguage, languageMethod);
+            }
         } catch (RuntimeException failure) {
             logger.warn("LunaBridge external publish threw before admission: {}", externalPublishRequestDiagnostic(request), failure);
             throw failure;
@@ -277,6 +296,30 @@ public final class DiscordConnector implements AutoCloseable {
             }
         });
         return stage;
+    }
+
+    static Method resolveSourceLanguagePublishMethod(Class<?> gatewayType) {
+        try {
+            return gatewayType.getMethod("publishExternal", ExternalMessageRequest.class, String.class);
+        } catch (NoSuchMethodException unavailable) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static CompletionStage<ExternalPublishResult> publishExternalWithLanguage(
+            MessageGateway gateway, ExternalMessageRequest request, String sourceLanguage, Method languageMethod) {
+        if (languageMethod == null || sourceLanguage.isBlank()) return gateway.publishExternal(request);
+        try {
+            return (CompletionStage<ExternalPublishResult>) languageMethod.invoke(gateway, request, sourceLanguage);
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException("LunaChat source-language publish method is inaccessible", failure);
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException("LunaChat source-language publish failed", cause);
+        }
     }
 
     static String externalPublishRequestDiagnostic(ExternalMessageRequest request) {
@@ -330,6 +373,15 @@ public final class DiscordConnector implements AutoCloseable {
         String direct = settings.discordChannelToLunaChatChannelId().get(channelId);
         return direct != null ? direct : parentChannelId == null ? null
                 : settings.discordChannelToLunaChatChannelId().get(parentChannelId);
+    }
+
+    static String mappedDiscordChannelId(DiscordSettings settings, String channelId, String parentChannelId) {
+        return settings.discordChannelToLunaChatChannelId().containsKey(channelId) || parentChannelId == null
+                ? channelId : parentChannelId;
+    }
+
+    private static String parentChannelId(MessageReceivedEvent event) {
+        return event.getChannelType().isThread() ? parentChannelId(event.getChannel().asThreadChannel()) : null;
     }
 
     static String parentChannelId(ThreadChannel thread) {

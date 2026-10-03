@@ -17,10 +17,10 @@ import java.util.concurrent.TimeUnit;
 public final class BoundedPublishRetryQueue implements AutoCloseable {
     @FunctionalInterface
     public interface Publisher {
-        CompletionStage<ExternalPublishResult> publish(ExternalMessageRequest request);
+        CompletionStage<ExternalPublishResult> publish(ExternalMessageRequest request, String sourceLanguage);
     }
 
-    private record Pending(ExternalMessageRequest request, int attempts, Object generation) { }
+    private record Pending(ExternalMessageRequest request, String sourceLanguage, int attempts, Object generation) { }
 
     private final int capacity;
     private final int maxAttempts;
@@ -41,11 +41,16 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
     }
 
     public boolean submit(ExternalMessageRequest request) {
+        return submit(request, "");
+    }
+
+    public boolean submit(ExternalMessageRequest request, String sourceLanguage) {
+        String normalizedSourceLanguage = DiscordSettings.normalizeSourceLanguage(sourceLanguage);
         String key = key(request);
         Object generation = new Object();
         synchronized (this) {
             if (closed || pending.containsKey(key) || pending.size() >= capacity) return false;
-            pending.put(key, new Pending(request, 0, generation));
+            pending.put(key, new Pending(request, normalizedSourceLanguage, 0, generation));
         }
         long expiryMillis = Math.max(1L, Duration.between(Instant.now(clock),
                 request.createdAt().plus(request.requestedLifetime())).toMillis());
@@ -75,11 +80,11 @@ public final class BoundedPublishRetryQueue implements AutoCloseable {
             current = pending.get(key);
             if (closed || current == null || current.generation() != generation) return;
             if (expired(current.request())) { pending.remove(key); return; }
-            pending.put(key, new Pending(current.request(), current.attempts() + 1, generation));
+            pending.put(key, new Pending(current.request(), current.sourceLanguage(), current.attempts() + 1, generation));
         }
         CompletionStage<ExternalPublishResult> stage;
         try {
-            stage = publisher.publish(current.request());
+            stage = publisher.publish(current.request(), current.sourceLanguage());
         } catch (RuntimeException failure) {
             complete(key, generation, null, failure);
             return;

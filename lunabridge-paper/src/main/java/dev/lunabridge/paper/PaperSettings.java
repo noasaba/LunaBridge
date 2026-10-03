@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 
 final class PaperSettings {
-    private static final int CURRENT_SCHEMA = 5;
+    private static final int CURRENT_SCHEMA = 6;
     final DiscordSettings discord;
 
     private PaperSettings(DiscordSettings discord) { this.discord = discord; }
@@ -35,14 +35,21 @@ final class PaperSettings {
         plugin.saveConfig();
 
         Map<String, String> mappings = new LinkedHashMap<>();
+        Map<String, String> channelOptions = new LinkedHashMap<>();
         ConfigurationSection bridges = config.getConfigurationSection("bridges");
         if (bridges != null) for (String discordChannelId : bridges.getKeys(false)) {
+            if (!discordChannelId.matches("[0-9]{5,32}")) throw new IllegalStateException("invalid Discord channel id");
+            String sourceLanguage = bridges.getString(discordChannelId + ".source-language", "");
+            try { sourceLanguage = DiscordSettings.normalizeSourceLanguage(sourceLanguage); }
+            catch (IllegalArgumentException invalid) { throw new IllegalStateException("invalid source-language for Discord channel " + discordChannelId, invalid); }
+            if (!sourceLanguage.isBlank()) channelOptions.put("discord.channels." + discordChannelId + ".source-language", sourceLanguage);
             String stableId = bridges.getString(discordChannelId + ".lunachat-channel-id", "").trim();
             if (stableId.isEmpty()) continue;
             validateMapping(discordChannelId, stableId);
             if (mappings.put(discordChannelId, stableId) != null) throw new IllegalStateException("duplicate Discord channel mapping");
         }
         Map<String, String> options = new LinkedHashMap<>();
+        options.putAll(channelOptions);
         options.put("discord.minecraft-chat-format", config.getString("discord.minecraft-chat-format",
                 DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT));
         options.put("discord.external-display-name-format", config.getString("discord.external-display-name-format",

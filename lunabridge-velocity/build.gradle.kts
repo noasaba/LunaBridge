@@ -5,9 +5,17 @@ plugins {
 
 val velocityApiVersion = project.property("velocityApiVersion").toString()
 val lunaChatApiVersion = project.property("lunaChatApiVersion").toString()
-val lunaChatApiJar = providers.gradleProperty("lunaChatApiJar").orNull
+val configuredLunaChatApiJar = providers.gradleProperty("lunaChatApiJar").orNull
+val siblingLunaChatApiJar = rootProject.file("../LunaChat/lunachat-api/target/lunachat-api-$lunaChatApiVersion.jar")
+    .takeIf { it.isFile }?.absolutePath
+val lunaChatApiJar = configuredLunaChatApiJar ?: siblingLunaChatApiJar
 val svsyncApiVersion = project.property("svsyncApiVersion").toString()
-val svsyncApiJar = providers.gradleProperty("svsyncApiJar").orNull
+val configuredSvsyncApiJar = providers.gradleProperty("svsyncApiJar").orNull
+val siblingSvsyncApiJar = rootProject.file("../SuperVanish/svsync-api/build/libs/svsync-api-$svsyncApiVersion.jar")
+    .takeIf { it.isFile }?.absolutePath
+val testServerSvsyncApiJar = rootProject.file("../mc_server_test/velocity/plugins/SVSync-Velocity-$svsyncApiVersion.jar")
+    .takeIf { it.isFile }?.absolutePath
+val svsyncApiJar = configuredSvsyncApiJar ?: siblingSvsyncApiJar ?: testServerSvsyncApiJar
 val pluginVersion = version.toString()
 require(pluginVersion.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?"))) {
     "projectVersion must be a SemVer-compatible value"

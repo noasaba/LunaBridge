@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 
 final class VelocitySettings {
-    private static final int CURRENT_SCHEMA = 5;
+    private static final int CURRENT_SCHEMA = 6;
     final DiscordSettings discord;
 
     private VelocitySettings(DiscordSettings discord) { this.discord = discord; }
@@ -63,6 +63,7 @@ final class VelocitySettings {
             validateMapping(discordChannelId, stableId);
             if (mappings.put(discordChannelId, stableId) != null) throw new IllegalStateException("duplicate Discord channel mapping");
         }
+        validateSourceLanguages(properties);
         Map<String, String> options = new LinkedHashMap<>();
         for (String property : properties.stringPropertyNames()) options.put(property, properties.getProperty(property, ""));
         String token = DiscordToken.resolve(properties.getProperty("discord.token", ""),
@@ -81,7 +82,8 @@ final class VelocitySettings {
         if (!discordChannelId.matches("[0-9]{5,32}")) throw new IllegalStateException("invalid Discord channel id");
         Path file = dataDirectory.resolve("config.properties");
         updateFile(file, Map.of("config-version", Integer.toString(CURRENT_SCHEMA)),
-                Set.of("discord.channels." + discordChannelId + ".lunachat-channel-id"));
+                Set.of("discord.channels." + discordChannelId + ".lunachat-channel-id",
+                        "discord.channels." + discordChannelId + ".source-language"));
     }
 
     private static boolean hasLegacySettings(Properties properties) {
@@ -92,7 +94,8 @@ final class VelocitySettings {
     }
 
     private static boolean isLegacyChannelKey(String key) {
-        return key.startsWith("discord.channels.") && !key.endsWith(".lunachat-channel-id");
+        return key.startsWith("discord.channels.") && !key.endsWith(".lunachat-channel-id")
+                && !key.endsWith(".source-language");
     }
 
     private static void validateMapping(String discordChannelId, String stableId) {
@@ -116,6 +119,7 @@ final class VelocitySettings {
                     DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT);
             case 4 -> addDefault(properties, updates, "discord.external-display-name-format",
                     DiscordSettings.DEFAULT_EXTERNAL_DISPLAY_NAME_FORMAT);
+            case 5 -> { /* Per-channel source-language is optional and defaults to blank. */ }
             default -> throw new IllegalStateException("unsupported Velocity configuration schema " + schema);
         }
     }
@@ -178,6 +182,19 @@ final class VelocitySettings {
                 if (!stableId.isEmpty()) validateMapping(
                         property.substring(prefix.length(), property.length() - suffix.length()), stableId);
             }
+        }
+        validateSourceLanguages(candidate);
+    }
+
+    private static void validateSourceLanguages(Properties properties) {
+        String prefix = "discord.channels.";
+        String suffix = ".source-language";
+        for (String property : properties.stringPropertyNames()) {
+            if (!property.startsWith(prefix) || !property.endsWith(suffix)) continue;
+            String discordChannelId = property.substring(prefix.length(), property.length() - suffix.length());
+            if (!discordChannelId.matches("[0-9]{5,32}")) throw new IllegalStateException("invalid Discord channel id");
+            try { DiscordSettings.normalizeSourceLanguage(properties.getProperty(property, "")); }
+            catch (IllegalArgumentException invalid) { throw new IllegalStateException("invalid source-language for Discord channel " + discordChannelId, invalid); }
         }
     }
 

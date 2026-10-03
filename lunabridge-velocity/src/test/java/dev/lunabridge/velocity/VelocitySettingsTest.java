@@ -32,7 +32,7 @@ class VelocitySettingsTest {
         assertEquals("550e8400-e29b-41d4-a716-446655440000",
                 settings.discord.discordChannelToLunaChatChannelId().get("1307767610976243722"));
         String persisted = Files.readString(directory.resolve("config.properties"));
-        assertTrue(persisted.contains("config-version=5"));
+        assertTrue(persisted.contains("config-version=6"));
         assertEquals("Discord:{username}", settings.discord.option("discord.external-display-name-format", ""));
         assertTrue(persisted.contains("discord.minecraft-chat-format="));
         assertEquals("[{channel}] {username}: {message}{japanized}",
@@ -77,7 +77,7 @@ class VelocitySettingsTest {
                 "550e8400-e29b-41d4-a716-446655440000");
         String persisted = Files.readString(directory.resolve("config.properties"));
         assertTrue(persisted.contains("discord.token=keep-me"));
-        assertTrue(persisted.contains("config-version=5"));
+        assertTrue(persisted.contains("config-version=6"));
         assertTrue(persisted.contains("discord.channels.1307767610976243722.lunachat-channel-id="
                 + "550e8400-e29b-41d4-a716-446655440000"));
     }
@@ -85,7 +85,7 @@ class VelocitySettingsTest {
     @Test void mappingUpdatesPreserveCommentsAndCanBeRemoved() throws Exception {
         Files.writeString(directory.resolve("config.properties"), """
                 # Keep this operator note
-                config-version=5
+                config-version=6
                 discord.token=keep-me
                 discord.minecraft-chat-format=[{channel}] {username}: {message}{japanized}
                 discord.external-display-name-format=Discord:{username}
@@ -97,6 +97,28 @@ class VelocitySettingsTest {
         String persisted = Files.readString(directory.resolve("config.properties"));
         assertTrue(persisted.contains("# Keep this operator note"));
         assertTrue(!persisted.contains("discord.channels.1307767610976243722"));
+    }
+
+    @Test void sourceLanguageSurvivesMigrationAndIsRemovedWithItsMapping() throws Exception {
+        Files.writeString(directory.resolve("config.properties"), """
+                config-version=5
+                discord.token=keep-me
+                discord.channels.1307767610976243722.lunachat-channel-id=550e8400-e29b-41d4-a716-446655440000
+                discord.channels.1307767610976243722.source-language=ja-JP
+                """);
+        VelocitySettings settings = VelocitySettings.load(directory);
+        assertEquals("ja-JP", settings.discord.sourceLanguageForDiscordChannel("1307767610976243722"));
+        assertTrue(Files.readString(directory.resolve("config.properties")).contains("config-version=6"));
+        VelocitySettings.removeMapping(directory, "1307767610976243722");
+        assertTrue(!Files.readString(directory.resolve("config.properties")).contains("source-language"));
+    }
+
+    @Test void invalidSourceLanguageIsRejected() throws Exception {
+        Files.writeString(directory.resolve("config.properties"), """
+                config-version=6
+                discord.channels.1307767610976243722.source-language=not_a_locale
+                """);
+        assertThrows(IllegalStateException.class, () -> VelocitySettings.load(directory));
     }
 
     @Test void svsyncDistinguishesUnknownHiddenAndPublicState() {

@@ -23,4 +23,16 @@ public record DiscordSettings(
     public String option(String key, String fallback) {
         return options.getOrDefault(key, fallback);
     }
+
+    public String sourceLanguageForDiscordChannel(String discordChannelId) {
+        return normalizeSourceLanguage(option("discord.channels." + discordChannelId + ".source-language", ""));
+    }
+
+    public static String normalizeSourceLanguage(String sourceLanguage) {
+        String normalized = Objects.requireNonNull(sourceLanguage, "sourceLanguage").trim();
+        if (!normalized.isEmpty() && !normalized.matches("(?i)[a-z]{2,8}(?:-[a-z0-9]{1,8})*")) {
+            throw new IllegalArgumentException("source-language must be a BCP 47 language tag");
+        }
+        return normalized;
+    }
 }
