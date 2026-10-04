@@ -4,7 +4,6 @@ import com.github.ucchyocean.lunachat.api.LunaChatApiProvider;
 import com.github.ucchyocean.lunachat.api.LunaChatIntegrationApi;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.github.ucchyocean.lunachat.api.Subscription;
-import com.noasaba.svsync.api.VisibilityChange;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
@@ -212,14 +211,14 @@ public final class LunaBridgeVelocityPlugin {
         return Map.of("player", player, "uuid", uuid.toString(), "from", from, "server", server);
     }
 
-    private void visibilityChanged(VisibilityChange change) {
-        if (change.visibility() == com.noasaba.svsync.api.Visibility.HIDDEN) {
+    private void visibilityChanged(SVSyncVisibilityProvider.Change change) {
+        if (change.visibility() == SVSyncVisibilityProvider.Visibility.HIDDEN) {
             lastKnownPublic.put(change.playerId(), false);
             pendingInitialJoins.remove(change.playerId());
             pendingSwitches.remove(change.playerId());
             return;
         }
-        if (change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC) {
+        if (change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC) {
             lastKnownPublic.put(change.playerId(), true);
         }
         if (shouldCompletePendingPresence(change)) {
@@ -238,13 +237,16 @@ public final class LunaBridgeVelocityPlugin {
         }).schedule();
     }
 
-    static boolean shouldNotifyReappear(VisibilityChange change) {
-        return change.connected() && change.isExplicitReappear();
+    static boolean shouldNotifyReappear(SVSyncVisibilityProvider.Change change) {
+        return change.connected()
+                && change.previousVisibility() == SVSyncVisibilityProvider.Visibility.HIDDEN
+                && change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC;
     }
 
-    static boolean shouldCompletePendingPresence(VisibilityChange change) {
-        return change.connected() && change.previousVisibility() == com.noasaba.svsync.api.Visibility.UNKNOWN
-                && change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC;
+    static boolean shouldCompletePendingPresence(SVSyncVisibilityProvider.Change change) {
+        return change.connected()
+                && change.previousVisibility() == SVSyncVisibilityProvider.Visibility.UNKNOWN
+                && change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC;
     }
 
     private void notifyJoinAfterSVSyncState(UUID playerId, Map<String, String> values, int attempt) {

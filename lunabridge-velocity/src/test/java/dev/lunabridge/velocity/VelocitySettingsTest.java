@@ -2,7 +2,6 @@ package dev.lunabridge.velocity;
 
 import com.noasaba.svsync.api.SVSyncApi;
 import com.noasaba.svsync.api.Visibility;
-import com.noasaba.svsync.api.VisibilityChange;
 import com.velocitypowered.api.network.ListenerType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -123,26 +122,64 @@ class VelocitySettingsTest {
 
     @Test void svsyncDistinguishesUnknownHiddenAndPublicState() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(!SVSyncVisibilityProvider.isPublic(state(false, false), playerId));
-        assertTrue(!SVSyncVisibilityProvider.isPublic(state(true, true), playerId));
-        assertTrue(SVSyncVisibilityProvider.isPublic(state(true, false), playerId));
         var logger = org.slf4j.LoggerFactory.getLogger("test");
+        assertTrue(!new SVSyncApiAccess(state(false, false), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
+        assertTrue(!new SVSyncApiAccess(state(true, true), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
+        assertTrue(new SVSyncApiAccess(state(true, false), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
         assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN,
-                new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(false, false), logger, ignored -> { })).visibility(playerId));
         assertEquals(SVSyncVisibilityProvider.Visibility.HIDDEN,
-                new SVSyncVisibilityProvider(state(true, true), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(true, true), logger, ignored -> { })).visibility(playerId));
         assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
-                new SVSyncVisibilityProvider(state(true, false), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(true, false), logger, ignored -> { })).visibility(playerId));
     }
 
     @Test void unavailableSvsyncApiIsNotOperational() {
         var logger = org.slf4j.LoggerFactory.getLogger("test");
-        assertTrue(!new SVSyncVisibilityProvider(null, logger, ignored -> { }).isOperational());
-        assertTrue(new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).isOperational());
+        assertTrue(!SVSyncVisibilityProvider.unavailable().isOperational());
+        assertTrue(new SVSyncVisibilityProvider(new SVSyncApiAccess(state(false, false), logger, ignored -> { })).isOperational());
+    }
+
+    @Test void velocityPluginMainClassLinksWithoutSvsyncApiClasses() throws Exception {
+        String pluginClassName = LunaBridgeVelocityPlugin.class.getName();
+        String visibilityFacadeName = SVSyncVisibilityProvider.class.getName();
+        ClassLoader parent = LunaBridgeVelocityPlugin.class.getClassLoader();
+        ClassLoader withoutSvsync = new ClassLoader(parent) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("com.noasaba.svsync.api.")) throw new ClassNotFoundException(name);
+                boolean bridgeClass = name.equals(pluginClassName) || name.equals(visibilityFacadeName)
+                        || name.startsWith(visibilityFacadeName + "$");
+                if (!bridgeClass) return super.loadClass(name, resolve);
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> loaded = findLoadedClass(name);
+                    if (loaded == null) {
+                        String resource = name.replace('.', '/') + ".class";
+                        try (var stream = parent.getResourceAsStream(resource)) {
+                            if (stream == null) throw new ClassNotFoundException(name);
+                            byte[] bytecode = stream.readAllBytes();
+                            loaded = defineClass(name, bytecode, 0, bytecode.length);
+                        } catch (java.io.IOException failure) {
+                            throw new ClassNotFoundException(name, failure);
+                        }
+                    }
+                    if (resolve) resolveClass(loaded);
+                    return loaded;
+                }
+            }
+        };
+
+        Class<?> pluginClass = Class.forName(pluginClassName, true, withoutSvsync);
+        Class<?> visibilityFacade = Class.forName(visibilityFacadeName, true, withoutSvsync);
+        assertEquals(withoutSvsync, pluginClass.getClassLoader());
+        assertEquals(withoutSvsync, visibilityFacade.getClassLoader());
+        assertTrue(pluginClass.getDeclaredMethods().length > 0);
     }
 
     @Test void runtimeVisibilityLookupFailureMakesSvsyncFailClosed() {
-        var provider = new SVSyncVisibilityProvider(new SVSyncApi() {
+        var provider = new SVSyncVisibilityProvider(new SVSyncApiAccess(new SVSyncApi() {
             @Override public boolean hasState(UUID playerId) { return false; }
             @Override public boolean isVanished(UUID playerId) { return false; }
             @Override public com.noasaba.svsync.api.Visibility getVisibility(UUID playerId) {
@@ -150,7 +187,7 @@ class VelocitySettingsTest {
             }
             @Override public com.noasaba.svsync.api.SVSyncSubscription addVisibilityListener(
                     com.noasaba.svsync.api.VisibilityListener listener) { return () -> { }; }
-        }, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { });
+        }, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }));
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
         assertTrue(provider.isOperational());
         assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN, provider.visibility(playerId));
@@ -192,22 +229,22 @@ class VelocitySettingsTest {
 
     @Test void svsyncExplicitReappearIsTheOnlyVisibilityChangeThatAnnouncesLogin() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, true, "main", 1)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 2)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, false, "main", 3)));
+        assertTrue(LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, false, "main")));
     }
 
     @Test void initialPublicStateCompletesPendingPresenceButHiddenNeverDoes() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 1)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.HIDDEN, true, "main", 2)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, true, "main", 3)));
+        assertTrue(LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.HIDDEN, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
     }
 
     @Test void svsyncVisibilitySubscriptionIsClosed() {
@@ -221,7 +258,7 @@ class VelocitySettingsTest {
                 return () -> closed.set(true);
             }
         };
-        new SVSyncVisibilityProvider(api, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }).close();
+        new SVSyncApiAccess(api, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }).close();
         assertTrue(closed.get());
     }
 
