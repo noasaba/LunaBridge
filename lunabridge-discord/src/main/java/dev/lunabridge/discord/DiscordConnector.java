@@ -58,6 +58,7 @@ public final class DiscordConnector implements AutoCloseable {
     private final AtomicInteger outboundInFlight = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean legacyLanguageWarningLogged = new AtomicBoolean();
+    private final AtomicBoolean detectorWarningLogged = new AtomicBoolean();
     private final Object completionMonitor = new Object();
     private final List<PendingOutbound> pendingUntilReady = new ArrayList<>();
     private final ScheduledExecutorService retryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -255,11 +256,23 @@ public final class DiscordConnector implements AutoCloseable {
                     new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", event.getMessageId()),
                     new MessageAuthor.External("lunabridge:discord", event.getAuthor().getId(), displayName),
                     content, Instant.now(), Duration.ofMinutes(5));
-            String sourceLanguage = settings.sourceLanguageForDiscordChannel(
+            String sourceLanguage = resolveDiscordSourceLanguage(messageContent,
                     mappedDiscordChannelId(settings, event.getChannel().getId(), parentChannelId(event)));
             if (!publishRetries.submit(request, sourceLanguage)) logger.warn("LunaBridge Discord publish queue is full or closing");
         } catch (IllegalArgumentException invalid) {
             logger.warn("Rejected invalid Discord bridge message: {}", invalid.getMessage());
+        }
+    }
+
+    private String resolveDiscordSourceLanguage(String message, String discordChannelId) {
+        String configured = settings.sourceLanguageForDiscordChannel(discordChannelId);
+        try {
+            return DiscordSourceLanguage.resolve(configured, message, MessageGateway.class.getClassLoader());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            if (detectorWarningLogged.compareAndSet(false, true)) {
+                logger.warn("LunaChat source-language detector is unavailable; publishing without language metadata.");
+            }
+            return "";
         }
     }
 

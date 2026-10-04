@@ -36,9 +36,10 @@ class VelocitySettingsTest {
         assertEquals("550e8400-e29b-41d4-a716-446655440000",
                 settings.discord.discordChannelToLunaChatChannelId().get("1307767610976243722"));
         String persisted = Files.readString(directory.resolve("config.properties"));
-        assertTrue(persisted.contains("config-version=6"));
+        assertTrue(persisted.contains("config-version=7"));
         assertEquals("Discord:{username}", settings.discord.option("discord.external-display-name-format", ""));
         assertTrue(persisted.contains("discord.minecraft-chat-format="));
+        assertTrue(persisted.contains("discord.channels.1307767610976243722.source-language=auto"));
         assertEquals("[{channel}] {username}: {message}{japanized}",
                 settings.discord.option("discord.minecraft-chat-format", ""));
         assertTrue(Files.exists(directory.resolve("config.properties.v2.bak")));
@@ -81,9 +82,10 @@ class VelocitySettingsTest {
                 "550e8400-e29b-41d4-a716-446655440000");
         String persisted = Files.readString(directory.resolve("config.properties"));
         assertTrue(persisted.contains("discord.token=keep-me"));
-        assertTrue(persisted.contains("config-version=6"));
+        assertTrue(persisted.contains("config-version=7"));
         assertTrue(persisted.contains("discord.channels.1307767610976243722.lunachat-channel-id="
                 + "550e8400-e29b-41d4-a716-446655440000"));
+        assertTrue(persisted.contains("discord.channels.1307767610976243722.source-language=auto"));
     }
 
     @Test void mappingUpdatesPreserveCommentsAndCanBeRemoved() throws Exception {
@@ -112,7 +114,7 @@ class VelocitySettingsTest {
                 """);
         VelocitySettings settings = VelocitySettings.load(directory);
         assertEquals("ja-JP", settings.discord.sourceLanguageForDiscordChannel("1307767610976243722"));
-        assertTrue(Files.readString(directory.resolve("config.properties")).contains("config-version=6"));
+        assertTrue(Files.readString(directory.resolve("config.properties")).contains("config-version=7"));
         VelocitySettings.removeMapping(directory, "1307767610976243722");
         assertTrue(!Files.readString(directory.resolve("config.properties")).contains("source-language"));
     }

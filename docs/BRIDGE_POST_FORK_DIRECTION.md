@@ -18,7 +18,7 @@ Standalone installs LunaChat-Paper and the Paper standalone bridge together. A n
 
 ## Frozen API rules
 
-The bridge depends on `com.github.ucchyocean:lunachat-api:1.1.0` as `compileOnly`. It does not copy, extend, or shade the API. API major mismatch, missing provider, missing authority role, or missing capability fails closed before JDA starts. The optional source-language publish overload is resolved reflectively so API 1.0 runtimes retain the legacy no-language publish path.
+The bridge depends on `com.github.ucchyocean:lunachat-api:1.2.0` as `compileOnly`. It does not copy, extend, or shade the API. API major mismatch, missing provider, missing authority role, or missing capability fails closed before JDA starts. The optional source-language publish overload is resolved reflectively so older API runtimes retain the legacy no-language publish path. Automatic Discord source-language detection uses the API's local detector and sends no text to an external language service.
 
 Persistent mappings are Discord channel snowflakes to stable LunaChat `ChannelId` values. Channel names are diagnostic display data only. Legacy network settings and name mappings are backed up and removed; no network secret is copied into the bridge configuration.
 

@@ -1,5 +1,6 @@
 package dev.lunabridge.discord;
 
+import com.github.ucchyocean.lunachat.api.SourceLanguageDetector;
 import com.github.ucchyocean.lunachat.api.ApiVersion;
 import com.github.ucchyocean.lunachat.api.Capability;
 import com.github.ucchyocean.lunachat.api.ChannelQueryService;
@@ -434,6 +435,29 @@ class DiscordContractTest {
         assertEquals("", settings.sourceLanguageForDiscordChannel("1307767610976243723"));
         assertThrows(IllegalArgumentException.class,
                 () -> DiscordSettings.normalizeSourceLanguage("not_a_locale"));
+        assertEquals("auto", DiscordSettings.normalizeSourceLanguage(" AUTO "));
+    }
+
+    @Test void automaticSourceLanguageUsesLocalDetectorOnTextWithoutUrlsOrDiscordMentions() throws Exception {
+        String raw = "Hello 世界 https://example.org/path <@123456789012345678> "
+                + "<@&123456789012345678> <#123456789012345678> @everyone";
+        String detectorInput = DiscordSourceLanguage.detectionInput(raw);
+        assertEquals("Hello 世界", detectorInput);
+        assertEquals(SourceLanguageDetector.detect(detectorInput),
+                DiscordSourceLanguage.detect(detectorInput, SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("en", DiscordSourceLanguage.resolve("auto", raw, SourceLanguageDetector.class.getClassLoader()));
+        assertEquals(raw, DiscordConnector.externalContent(raw, List.of()));
+    }
+
+    @Test void explicitSourceLanguageOverridesAutomaticDetectionAndUnknownIsSafe() throws Exception {
+        ClassLoader unavailable = new ClassLoader(null) { };
+        assertEquals("en-US", DiscordSourceLanguage.resolve("en-US", "日本語", unavailable));
+        assertEquals("ja", DiscordSourceLanguage.resolve("auto", "こんにちは <@123456789012345678>",
+                SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("", DiscordSourceLanguage.resolve("auto", "🙂 https://example.org",
+                SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("", DiscordSourceLanguage.resolve("", "<@123456789012345678> @here",
+                SourceLanguageDetector.class.getClassLoader()));
     }
 
     @Test void retryRetainsTheConfiguredSourceLanguage() throws Exception {
@@ -484,7 +508,7 @@ class DiscordContractTest {
         assertEquals(1, oldCalls.get());
     }
 
-    @Test void apiV11PublisherReceivesConfiguredSourceLanguage() {
+    @Test void apiV12PublisherReceivesConfiguredSourceLanguage() {
         java.util.concurrent.atomic.AtomicReference<String> observedLanguage = new java.util.concurrent.atomic.AtomicReference<>();
         MessageGateway gateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
                 new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {

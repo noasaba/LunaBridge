@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 
 final class PaperSettings {
-    private static final int CURRENT_SCHEMA = 6;
+    private static final int CURRENT_SCHEMA = 7;
     final DiscordSettings discord;
 
     private PaperSettings(DiscordSettings discord) { this.discord = discord; }
@@ -25,6 +25,7 @@ final class PaperSettings {
         int version = config.getInt("config-version", 0);
         if (version > CURRENT_SCHEMA) throw new IllegalStateException("configuration schema is newer than this LunaBridge build");
         migrateLegacy(plugin, config);
+        migrateSourceLanguages(config, version);
         if (!config.contains("discord.minecraft-chat-format")) {
             config.set("discord.minecraft-chat-format", DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT);
         }
@@ -77,7 +78,25 @@ final class PaperSettings {
         validateMapping(discordChannelId, stableId);
         plugin.getConfig().set("config-version", CURRENT_SCHEMA);
         plugin.getConfig().set("bridges." + discordChannelId + ".lunachat-channel-id", stableId);
+        String sourceLanguagePath = "bridges." + discordChannelId + ".source-language";
+        if (plugin.getConfig().getString(sourceLanguagePath, "").isBlank()) {
+            plugin.getConfig().set(sourceLanguagePath, "auto");
+        }
         plugin.saveConfig();
+    }
+
+    static void migrateSourceLanguages(FileConfiguration config, int previousSchema) {
+        if (previousSchema >= CURRENT_SCHEMA) return;
+        ConfigurationSection bridges = config.getConfigurationSection("bridges");
+        if (bridges == null) return;
+        for (String discordChannelId : bridges.getKeys(false)) {
+            String channelPath = "bridges." + discordChannelId;
+            if (config.getString(channelPath + ".lunachat-channel-id", "").isBlank()) continue;
+            String sourceLanguagePath = channelPath + ".source-language";
+            if (config.getString(sourceLanguagePath, "").isBlank()) {
+                config.set(sourceLanguagePath, "auto");
+            }
+        }
     }
 
     static void removeMapping(JavaPlugin plugin, String discordChannelId) {

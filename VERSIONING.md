@@ -6,9 +6,10 @@ LunaBridgeの製品バージョンはSemVer形式で管理し、`gradle.properti
 
 | 対象 | 現在値 | 正本・用途 |
 | --- | --- | --- |
-| 製品 | `0.3.0-beta.34` | `gradle.properties`の`projectVersion` |
+| 製品 | `0.3.0-beta.35` | `gradle.properties`の`projectVersion` |
 | Wire protocol | LunaChat側管理 | LunaBridgeはMinecraft transportを所有しない |
-| Config schema | `6` | Discordチャンネルごとの翻訳元言語設定 |
+| Config schema | `7` | Discordチャンネルごとの翻訳元言語設定（未指定は自動判定） |
+| LunaChat Integration API | `1.2.0` | ローカルsource-language detectorと外部投稿の言語情報 |
 | Paper API | `26.2` / build 117 | コンパイル対象および`plugin.yml`の最低API |
 | Velocity API | `4.1.0-SNAPSHOT` | コンパイル依存。製品バージョンではない |
 

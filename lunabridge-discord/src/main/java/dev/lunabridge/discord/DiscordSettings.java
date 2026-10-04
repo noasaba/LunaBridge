@@ -30,6 +30,7 @@ public record DiscordSettings(
 
     public static String normalizeSourceLanguage(String sourceLanguage) {
         String normalized = Objects.requireNonNull(sourceLanguage, "sourceLanguage").trim();
+        if (normalized.equalsIgnoreCase("auto")) return "auto";
         if (!normalized.isEmpty() && !normalized.matches("(?i)[a-z]{2,8}(?:-[a-z0-9]{1,8})*")) {
             throw new IllegalArgumentException("source-language must be a BCP 47 language tag");
         }

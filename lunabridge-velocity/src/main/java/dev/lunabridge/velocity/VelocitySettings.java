@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 
 final class VelocitySettings {
-    private static final int CURRENT_SCHEMA = 6;
+    private static final int CURRENT_SCHEMA = 7;
     final DiscordSettings discord;
 
     private VelocitySettings(DiscordSettings discord) { this.discord = discord; }
@@ -74,8 +74,17 @@ final class VelocitySettings {
     static void saveMapping(Path dataDirectory, String discordChannelId, String stableId) throws IOException {
         validateMapping(discordChannelId, stableId);
         Path file = dataDirectory.resolve("config.properties");
-        updateFile(file, Map.of("config-version", Integer.toString(CURRENT_SCHEMA),
-                "discord.channels." + discordChannelId + ".lunachat-channel-id", stableId), Set.of());
+        Properties properties = new Properties();
+        try (var input = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { properties.load(input); }
+        Map<String, String> updates = new LinkedHashMap<>();
+        updates.put("config-version", Integer.toString(CURRENT_SCHEMA));
+        updates.put("discord.channels." + discordChannelId + ".lunachat-channel-id", stableId);
+        String sourceLanguageKey = "discord.channels." + discordChannelId + ".source-language";
+        if (properties.getProperty(sourceLanguageKey) == null
+                || properties.getProperty(sourceLanguageKey).isBlank()) {
+            updates.put(sourceLanguageKey, "auto");
+        }
+        updateFile(file, updates, Set.of());
     }
 
     static void removeMapping(Path dataDirectory, String discordChannelId) throws IOException {
@@ -120,7 +129,26 @@ final class VelocitySettings {
             case 4 -> addDefault(properties, updates, "discord.external-display-name-format",
                     DiscordSettings.DEFAULT_EXTERNAL_DISPLAY_NAME_FORMAT);
             case 5 -> { /* Per-channel source-language is optional and defaults to blank. */ }
+            case 6 -> migrateMappedSourceLanguages(properties, updates);
             default -> throw new IllegalStateException("unsupported Velocity configuration schema " + schema);
+        }
+    }
+
+    private static void migrateMappedSourceLanguages(Properties properties, Map<String, String> updates) {
+        List<String> mappingKeys = properties.stringPropertyNames().stream()
+                .filter(key -> key.startsWith("discord.channels.") && key.endsWith(".lunachat-channel-id"))
+                .toList();
+        for (String mappingKey : mappingKeys) {
+            String stableId = properties.getProperty(mappingKey, "").trim();
+            if (stableId.isEmpty()) continue;
+            String discordChannelId = mappingKey.substring("discord.channels.".length(),
+                    mappingKey.length() - ".lunachat-channel-id".length());
+            String sourceLanguageKey = "discord.channels." + discordChannelId + ".source-language";
+            String configured = properties.getProperty(sourceLanguageKey);
+            if (configured == null || configured.isBlank()) {
+                properties.setProperty(sourceLanguageKey, "auto");
+                updates.put(sourceLanguageKey, "auto");
+            }
         }
     }
 
