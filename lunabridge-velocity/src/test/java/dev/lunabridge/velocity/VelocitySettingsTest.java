@@ -3,11 +3,16 @@ package dev.lunabridge.velocity;
 import com.noasaba.svsync.api.SVSyncApi;
 import com.noasaba.svsync.api.Visibility;
 import com.velocitypowered.api.network.ListenerType;
+import com.velocitypowered.api.plugin.PluginContainer;
+import com.velocitypowered.api.plugin.PluginManager;
+import com.velocitypowered.api.proxy.ProxyServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -141,6 +146,74 @@ class VelocitySettingsTest {
         var logger = org.slf4j.LoggerFactory.getLogger("test");
         assertTrue(!SVSyncVisibilityProvider.unavailable().isOperational());
         assertTrue(new SVSyncVisibilityProvider(new SVSyncApiAccess(state(false, false), logger, ignored -> { })).isOperational());
+    }
+
+    @Test void svsyncAccessFactoryIsPublicAndCallableThroughTheProductionReflectionSignature() throws Exception {
+        var factory = SVSyncApiAccess.class.getMethod("create", Object.class,
+                org.slf4j.Logger.class, java.util.function.Consumer.class);
+        assertTrue(Modifier.isPublic(factory.getModifiers()));
+        assertTrue(Modifier.isStatic(factory.getModifiers()));
+
+        java.util.function.Consumer<SVSyncVisibilityProvider.Change> listener = ignored -> { };
+        var access = (SVSyncVisibilityProvider.Access) factory.invoke(null, state(true, false),
+                org.slf4j.LoggerFactory.getLogger("test"), listener);
+        assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
+                access.visibility(UUID.fromString("550e8400-e29b-41d4-a716-446655440000")));
+        access.close();
+    }
+
+    @Test void installedSvsyncWithoutApiClassesUsesFailClosedFallback() throws Exception {
+        String facadeName = SVSyncVisibilityProvider.class.getName();
+        String accessName = SVSyncApiAccess.class.getName();
+        ClassLoader parent = LunaBridgeVelocityPlugin.class.getClassLoader();
+        ClassLoader withoutSvsync = new ClassLoader(parent) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("com.noasaba.svsync.api.")) throw new ClassNotFoundException(name);
+                boolean bridgeClass = name.equals(facadeName) || name.startsWith(facadeName + "$")
+                        || name.equals(accessName);
+                if (!bridgeClass) return super.loadClass(name, resolve);
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> loaded = findLoadedClass(name);
+                    if (loaded == null) {
+                        String resource = name.replace('.', '/') + ".class";
+                        try (var stream = parent.getResourceAsStream(resource)) {
+                            if (stream == null) throw new ClassNotFoundException(name);
+                            byte[] bytecode = stream.readAllBytes();
+                            loaded = defineClass(name, bytecode, 0, bytecode.length);
+                        } catch (java.io.IOException failure) {
+                            throw new ClassNotFoundException(name, failure);
+                        }
+                    }
+                    if (resolve) resolveClass(loaded);
+                    return loaded;
+                }
+            }
+        };
+
+        PluginContainer container = (PluginContainer) Proxy.newProxyInstance(parent,
+                new Class<?>[]{PluginContainer.class}, (proxy, method, args) ->
+                        method.getName().equals("getInstance") ? java.util.Optional.of(new Object()) : null);
+        PluginManager pluginManager = (PluginManager) Proxy.newProxyInstance(parent,
+                new Class<?>[]{PluginManager.class}, (proxy, method, args) ->
+                        method.getName().equals("getPlugin") ? java.util.Optional.of(container) : null);
+        ProxyServer proxy = (ProxyServer) Proxy.newProxyInstance(parent,
+                new Class<?>[]{ProxyServer.class}, (instance, method, args) ->
+                        method.getName().equals("getPluginManager") ? pluginManager : null);
+
+        Class<?> facade = Class.forName(facadeName, true, withoutSvsync);
+        var find = facade.getDeclaredMethod("find", ProxyServer.class, org.slf4j.Logger.class,
+                java.util.function.Consumer.class);
+        find.setAccessible(true);
+        java.util.function.Consumer<Object> listener = ignored -> { };
+        Object provider = ((java.util.Optional<?>) find.invoke(null, proxy,
+                org.slf4j.LoggerFactory.getLogger("test"), listener)).orElseThrow();
+        var isOperational = facade.getDeclaredMethod("isOperational");
+        isOperational.setAccessible(true);
+        assertTrue(!((Boolean) isOperational.invoke(provider)));
+        var visibility = facade.getDeclaredMethod("visibility", UUID.class);
+        visibility.setAccessible(true);
+        assertEquals("UNKNOWN", visibility.invoke(provider,
+                UUID.fromString("550e8400-e29b-41d4-a716-446655440000")).toString());
     }
 
     @Test void velocityPluginMainClassLinksWithoutSvsyncApiClasses() throws Exception {

@@ -61,6 +61,6 @@ lunabridge doctor
 
 `setup` resolves the name once through the Frozen API, refuses channels that do not accept external messages, persists only the stable `ChannelId`, and applies the mapping without reconnecting JDA. Its Discord test is reported as queued only when the gateway is ready, the channel exists in JDA's cache, the bot can talk there, and the bounded outbound queue accepts it. On Velocity, `setup` and `doctor` are available to the console and players with `lunabridge.admin`.
 
-The product version is `0.3.0-beta.33`, generated from `gradle.properties`.
+The product version is `0.3.0-beta.34`, generated from `gradle.properties`.
 
 Gradle accepts `-PlunaChatApiJar=...` and `-PsvsyncApiJar=...` for explicit API JARs. Otherwise it prefers available built API artifacts from sibling LunaChat and SuperVanish checkouts, then resolves the Maven coordinates.

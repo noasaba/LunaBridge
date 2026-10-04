@@ -26,9 +26,9 @@ final class SVSyncApiAccess implements SVSyncVisibilityProvider.Access {
         this.subscription = api.addVisibilityListener(this::visibilityChanged);
     }
 
-    static SVSyncVisibilityProvider.Access create(Object instance,
-                                                   Logger logger,
-                                                   Consumer<SVSyncVisibilityProvider.Change> listener) {
+    public static SVSyncVisibilityProvider.Access create(Object instance,
+                                                          Logger logger,
+                                                          Consumer<SVSyncVisibilityProvider.Change> listener) {
         if (!(instance instanceof SVSyncApi api)) throw new IllegalStateException("SVSyncApi is unavailable");
         return new SVSyncApiAccess(api, logger, listener);
     }
