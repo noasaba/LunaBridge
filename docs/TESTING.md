@@ -11,6 +11,7 @@ The deterministic test suite covers:
 - Discord mention suppression, Minecraft legacy formatting removal, Unicode preservation, and surrogate-safe 2,000-character handling;
 - token-file precedence, sequential non-destructive migration through schema 7, generation backups, stable-ID and source-language setup persistence, and external-publish setup refusal;
 - automatic source-language detection input filtering (URLs and Discord mentions), explicit-language override, and safe unknown-language fallback;
+- API 1.3 accepted-message context observer preference, legacy observer fallback, Japanese target selection, and Japanize placeholder separation;
 - terminal external publish result handling and bounded retry infrastructure;
 - Paper plugin metadata and Velocity generated metadata.
 

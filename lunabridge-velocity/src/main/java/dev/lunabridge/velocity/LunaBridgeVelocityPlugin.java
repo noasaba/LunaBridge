@@ -23,6 +23,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import dev.lunabridge.discord.AuthorityValidation;
+import dev.lunabridge.discord.AcceptedMessageObserver;
 import dev.lunabridge.discord.BridgeAdministration;
 import dev.lunabridge.discord.DiscordConnector;
 import dev.lunabridge.discord.PlayerDirectory;
@@ -125,7 +126,7 @@ public final class LunaBridgeVelocityPlugin {
             startedDiscord = DiscordConnector.start(api, players,
                     BridgeAdministration.routableSettings(api, settings.discord), logger);
             DiscordConnector relayTarget = startedDiscord;
-            startedSubscription = api.messages().observeAcceptedMessages(relayTarget::relayMinecraft);
+            startedSubscription = AcceptedMessageObserver.subscribe(api.messages(), relayTarget::relayMinecraft);
             discord = startedDiscord;
             subscription = startedSubscription;
             bridgeStarted = true;

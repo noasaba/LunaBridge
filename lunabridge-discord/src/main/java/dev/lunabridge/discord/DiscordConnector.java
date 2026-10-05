@@ -142,26 +142,57 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     public void relayMinecraft(AcceptedMessage message) {
+        relayMinecraft(new AcceptedMessageObserver.Delivery(message, "", Map.of()));
+    }
+
+    public void relayMinecraft(AcceptedMessageObserver.Delivery delivery) {
+        AcceptedMessage message = delivery.message();
         if (closed.get() || message.origin().kind() != OriginKind.MINECRAFT) return;
         List<String> channelIds = lunaChannelToDiscordChannels.get(message.channelId().value());
         if (channelIds == null || channelIds.isEmpty() || !receipts.markIfNew(message.messageId())) return;
         String template = settings.option("discord.minecraft-chat-format",
                 DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT);
-        String text = DiscordText.suppressMentions(minecraftRelayText(message, template));
+        String text = DiscordText.suppressMentions(minecraftRelayText(message, template,
+                translationForDiscord(delivery.sourceLanguage(), delivery.translations())));
         boolean accepted = false;
         for (String channelId : channelIds) accepted |= send(text, channelId, false);
         if (!accepted) receipts.forget(message.messageId());
     }
 
     static String minecraftRelayText(AcceptedMessage message, String template) {
+        return minecraftRelayText(message, template, "");
+    }
+
+    static String minecraftRelayText(AcceptedMessage message, String template, String translation) {
         String channelName = DiscordText.stripMinecraftLegacyFormatting(message.channelName());
         String author = DiscordText.stripMinecraftLegacyFormatting(authorName(message));
         MinecraftChatParts content = splitMinecraftContent(message.content());
+        String safeTranslation = translation == null ? ""
+                : DiscordText.stripMinecraftLegacyFormatting(translation).trim();
+        String translatedMessage = safeTranslation.isBlank() || safeTranslation.equalsIgnoreCase(content.message().trim())
+                ? content.message()
+                : content.message() + " (" + safeTranslation + ")";
         return format(template, Map.of(
                 "channel", channelName,
                 "username", author,
-                "message", content.message(),
+                "message", translatedMessage,
                 "japanized", content.japanized()));
+    }
+
+    static String translationForDiscord(String sourceLanguage, Map<String, String> translations) {
+        if (translations == null || translations.isEmpty() || "ja".equals(language(sourceLanguage))) return "";
+        return translations.entrySet().stream()
+                .filter(entry -> "ja".equals(language(entry.getKey())))
+                .map(Map.Entry::getValue)
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .findFirst()
+                .orElse("");
+    }
+
+    private static String language(String languageTag) {
+        if (languageTag == null || languageTag.isBlank()) return "";
+        return Locale.forLanguageTag(languageTag.trim().replace('_', '-')).getLanguage().toLowerCase(Locale.ROOT);
     }
 
     private static MinecraftChatParts splitMinecraftContent(String content) {

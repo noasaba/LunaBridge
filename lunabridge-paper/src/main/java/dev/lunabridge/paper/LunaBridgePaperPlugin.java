@@ -5,6 +5,7 @@ import com.github.ucchyocean.lunachat.api.LunaChatIntegrationApi;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.github.ucchyocean.lunachat.api.Subscription;
 import dev.lunabridge.discord.AuthorityValidation;
+import dev.lunabridge.discord.AcceptedMessageObserver;
 import dev.lunabridge.discord.BridgeAdministration;
 import dev.lunabridge.discord.DiscordConnector;
 import dev.lunabridge.discord.PlayerDirectory;
@@ -63,7 +64,7 @@ public final class LunaBridgePaperPlugin extends JavaPlugin implements Listener 
             };
             discord = DiscordConnector.start(api, players,
                     BridgeAdministration.routableSettings(api, settings.discord), getSLF4JLogger());
-            subscription = api.messages().observeAcceptedMessages(discord::relayMinecraft);
+            subscription = AcceptedMessageObserver.subscribe(api.messages(), discord::relayMinecraft);
             Bukkit.getPluginManager().registerEvents(this, this);
             discord.notification("startup", Map.of("online", Integer.toString(publiclyOnline.size()), "max", "?"));
             getLogger().info("LunaBridge Paper standalone enabled as a Discord-only LunaChat API consumer.");

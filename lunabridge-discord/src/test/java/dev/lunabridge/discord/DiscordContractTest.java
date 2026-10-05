@@ -217,6 +217,90 @@ class DiscordContractTest {
                 "[{channel}] {username}: {message}{japanized}"));
     }
 
+    @Test void minecraftRelayAddsJapaneseContextTranslationWithoutMixingJapanizeSuffix() {
+        var message = minecraftAcceptedMessage("hello §6(ハロー)");
+        String translation = DiscordConnector.translationForDiscord("en-US", Map.of("ja-JP", "こんにちは"));
+
+        assertEquals("[global] noa_berry: hello (こんにちは) (ハロー)",
+                DiscordConnector.minecraftRelayText(message,
+                        "[{channel}] {username}: {message}{japanized}", translation));
+        assertEquals("", DiscordConnector.translationForDiscord("ja", Map.of("ja", "こんにちは")));
+        assertEquals("", DiscordConnector.translationForDiscord("en", Map.of()));
+        assertEquals("", DiscordConnector.translationForDiscord("en", Map.of("fr", "bonjour")));
+    }
+
+    @Test void contextObserverIsPreferredAndLegacyObserverRemainsTheFallback() {
+        var message = minecraftAcceptedMessage("hello");
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<Object>> contextListener =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicInteger contextRegistrations = new AtomicInteger();
+        AtomicInteger legacyRegistrations = new AtomicInteger();
+        AtomicBoolean closed = new AtomicBoolean();
+        ContextGateway contextGateway = (ContextGateway) Proxy.newProxyInstance(
+                ContextGateway.class.getClassLoader(), new Class<?>[]{ContextGateway.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("observeAcceptedMessageContexts")) {
+                        contextRegistrations.incrementAndGet();
+                        @SuppressWarnings("unchecked")
+                        var listener = (java.util.function.Consumer<Object>) arguments[0];
+                        contextListener.set(listener);
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> closed.set(true);
+                    }
+                    if (method.getName().equals("observeAcceptedMessages")) {
+                        legacyRegistrations.incrementAndGet();
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
+                    return null;
+                });
+        java.util.concurrent.atomic.AtomicReference<AcceptedMessageObserver.Delivery> observed =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        var subscription = AcceptedMessageObserver.subscribe(contextGateway, observed::set);
+        contextListener.get().accept(new FakeAcceptedMessageContext(message, "en", Map.of("ja", "こんにちは")));
+
+        assertEquals(1, contextRegistrations.get());
+        assertEquals(0, legacyRegistrations.get());
+        assertEquals("en", observed.get().sourceLanguage());
+        assertEquals("こんにちは", observed.get().translations().get("ja"));
+        subscription.close();
+        assertTrue(closed.get());
+
+        java.util.concurrent.atomic.AtomicReference<AcceptedMessageObserver.Delivery> legacyObserved =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        MessageGateway legacyGateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
+                new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("observeAcceptedMessages")) {
+                        @SuppressWarnings("unchecked")
+                        var listener = (com.github.ucchyocean.lunachat.api.AcceptedMessageListener) arguments[0];
+                        listener.onAccepted(message);
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
+                    return null;
+                });
+        AcceptedMessageObserver.subscribe(legacyGateway, legacyObserved::set);
+        assertEquals(message, legacyObserved.get().message());
+        assertEquals("", legacyObserved.get().sourceLanguage());
+        assertTrue(legacyObserved.get().translations().isEmpty());
+    }
+
+    private static com.github.ucchyocean.lunachat.api.AcceptedMessage minecraftAcceptedMessage(String content) {
+        Instant created = Instant.parse("2026-08-25T00:00:00Z");
+        return new com.github.ucchyocean.lunachat.api.AcceptedMessage(UUID.randomUUID(),
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
+                "global", new com.github.ucchyocean.lunachat.api.MessageOrigin(
+                com.github.ucchyocean.lunachat.api.OriginKind.MINECRAFT, "lunachat.minecraft", UUID.randomUUID().toString()),
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.Player(UUID.randomUUID(), "noa_berry", "noa_berry"),
+                "backend", content, created, created.plus(Duration.ofMinutes(5)));
+    }
+
+    private interface ContextGateway extends MessageGateway {
+        com.github.ucchyocean.lunachat.api.Subscription observeAcceptedMessageContexts(
+                java.util.function.Consumer<Object> listener);
+    }
+
+    private record FakeAcceptedMessageContext(com.github.ucchyocean.lunachat.api.AcceptedMessage message,
+            String sourceLanguage, Map<String, String> translations) { }
+
     @Test void officialApiRecordConstructionUsesDiscordIdentityContract() {
         var channel = new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000");
         var identity = new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "123");
