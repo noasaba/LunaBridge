@@ -16,7 +16,7 @@ Supported topologies:
 Both bridge artifacts consume the Frozen LunaChat Integration API v1:
 
 ```text
-com.github.ucchyocean:lunachat-api:1.2.0
+com.github.ucchyocean:lunachat-api:1.4.0
 ```
 
 The API is a `compileOnly`/provided contract and is never shaded into LunaBridge. LunaBridge discovers it through Bukkit `ServicesManager` on standalone Paper and through LunaChat's `LunaChatApiProvider.current()` on Velocity. The expected roles are respectively `STANDALONE_AUTHORITY` and `NETWORK_AUTHORITY`; network edges are rejected before JDA starts.
@@ -43,7 +43,7 @@ For a local LunaChat checkout whose API artifact has not been installed to a Mav
 
 ```text
 ./gradlew clean test assemble --rerun-tasks \
-  -PlunaChatApiJar=/path/to/lunachat-api-1.2.0.jar
+  -PlunaChatApiJar=/path/to/lunachat-api-1.4.0.jar
 ```
 
 Minecraft legacy color and decoration codes are removed at the Discord presentation boundary; the Frozen API message and Minecraft rendering remain untouched.
@@ -68,6 +68,6 @@ lunabridge doctor
 
 `setup` resolves the name once through the Frozen API, refuses channels that do not accept external messages, persists only the stable `ChannelId`, and applies the mapping without reconnecting JDA. Its Discord test is reported as queued only when the gateway is ready, the channel exists in JDA's cache, the bot can talk there, and the bounded outbound queue accepts it. On Velocity, `setup` and `doctor` are available to the console and players with `lunabridge.admin`.
 
-The product version is `0.3.0-beta.36`, generated from `gradle.properties`.
+The product version is `0.3.0-beta.37`, generated from `gradle.properties`.
 
 Gradle accepts `-PlunaChatApiJar=...` and `-PsvsyncApiJar=...` for explicit API JARs. Otherwise it prefers available built API artifacts from sibling LunaChat and SuperVanish checkouts, then resolves the Maven coordinates.

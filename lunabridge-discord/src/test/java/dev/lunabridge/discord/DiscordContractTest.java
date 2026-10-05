@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.lang.reflect.Proxy;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
@@ -229,9 +230,39 @@ class DiscordContractTest {
         assertEquals("", DiscordConnector.translationForDiscord("en", Map.of("fr", "bonjour")));
     }
 
+    @Test void externalTranslationDemandTracksOnlyMappedChannelsAndSafelyIgnoresLegacyApi() {
+        AtomicReference<Object[]> update = new java.util.concurrent.atomic.AtomicReference<>();
+        LunaChatIntegrationApi api = (LunaChatIntegrationApi) Proxy.newProxyInstance(
+                LunaChatIntegrationApi.class.getClassLoader(), new Class<?>[]{LunaChatIntegrationApi.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("updateExternalTranslationDemand")) {
+                        update.set(arguments);
+                        return null;
+                    }
+                    return null;
+                });
+        DiscordSettings settings = new DiscordSettings("token", Map.of(
+                "discord-1", "550e8400-e29b-41d4-a716-446655440000",
+                "discord-2", "550e8400-e29b-41d4-a716-446655440000",
+                "discord-3", "550e8400-e29b-41d4-a716-446655440001"), Map.of());
+
+        ExternalTranslationDemandRegistration.update(api, settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        assertEquals("lunabridge.discord", update.get()[0]);
+        assertEquals(Map.of(
+                "550e8400-e29b-41d4-a716-446655440000", Set.of("ja"),
+                "550e8400-e29b-41d4-a716-446655440001", Set.of("ja")), update.get()[1]);
+
+        ExternalTranslationDemandRegistration.update(api, settings, false,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        assertEquals(Map.of(), update.get()[1]);
+        assertDoesNotThrow(() -> ExternalTranslationDemandRegistration.update(new Object(), settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass())));
+    }
+
     @Test void contextObserverIsPreferredAndLegacyObserverRemainsTheFallback() {
         var message = minecraftAcceptedMessage("hello");
-        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<Object>> contextListener =
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>> contextListener =
                 new java.util.concurrent.atomic.AtomicReference<>();
         AtomicInteger contextRegistrations = new AtomicInteger();
         AtomicInteger legacyRegistrations = new AtomicInteger();
@@ -242,7 +273,7 @@ class DiscordContractTest {
                     if (method.getName().equals("observeAcceptedMessageContexts")) {
                         contextRegistrations.incrementAndGet();
                         @SuppressWarnings("unchecked")
-                        var listener = (java.util.function.Consumer<Object>) arguments[0];
+                        var listener = (java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>) arguments[0];
                         contextListener.set(listener);
                         return (com.github.ucchyocean.lunachat.api.Subscription) () -> closed.set(true);
                     }
@@ -256,7 +287,8 @@ class DiscordContractTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
 
         var subscription = AcceptedMessageObserver.subscribe(contextGateway, observed::set);
-        contextListener.get().accept(new FakeAcceptedMessageContext(message, "en", Map.of("ja", "こんにちは")));
+        contextListener.get().accept(new com.github.ucchyocean.lunachat.api.AcceptedMessageContext(
+                message, "en", Map.of("ja", "こんにちは")));
 
         assertEquals(1, contextRegistrations.get());
         assertEquals(0, legacyRegistrations.get());
@@ -269,6 +301,12 @@ class DiscordContractTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         MessageGateway legacyGateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
                 new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("observeAcceptedMessageContexts")) {
+                        @SuppressWarnings("unchecked")
+                        var listener = (java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>) arguments[0];
+                        listener.accept(new com.github.ucchyocean.lunachat.api.AcceptedMessageContext(message, ""));
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
                     if (method.getName().equals("observeAcceptedMessages")) {
                         @SuppressWarnings("unchecked")
                         var listener = (com.github.ucchyocean.lunachat.api.AcceptedMessageListener) arguments[0];
@@ -294,12 +332,7 @@ class DiscordContractTest {
     }
 
     private interface ContextGateway extends MessageGateway {
-        com.github.ucchyocean.lunachat.api.Subscription observeAcceptedMessageContexts(
-                java.util.function.Consumer<Object> listener);
     }
-
-    private record FakeAcceptedMessageContext(com.github.ucchyocean.lunachat.api.AcceptedMessage message,
-            String sourceLanguage, Map<String, String> translations) { }
 
     @Test void officialApiRecordConstructionUsesDiscordIdentityContract() {
         var channel = new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000");

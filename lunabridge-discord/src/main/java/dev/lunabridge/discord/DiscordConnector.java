@@ -105,6 +105,7 @@ public final class DiscordConnector implements AutoCloseable {
             });
             if (jda.getStatus() == JDA.Status.CONNECTED) result.markReady();
             synchronizePlayersSlashCommand(jda, settings, logger);
+            result.updateExternalTranslationDemand();
             logger.info("LunaBridge Discord gateway started as the platform-independent connector.");
             return result;
         } catch (RuntimeException failed) {
@@ -116,7 +117,9 @@ public final class DiscordConnector implements AutoCloseable {
 
     private static DiscordConnector disabled(LunaChatIntegrationApi api, PlayerDirectory players,
                                              DiscordSettings settings, Logger logger) {
-        return new DiscordConnector(api, players, settings, logger, null);
+        DiscordConnector connector = new DiscordConnector(api, players, settings, logger, null);
+        connector.updateExternalTranslationDemand();
+        return connector;
     }
 
     public void reconfigure(DiscordSettings updated) {
@@ -126,7 +129,12 @@ public final class DiscordConnector implements AutoCloseable {
         boolean slashModeChanged = playersSlashEnabled(settings) != playersSlashEnabled(updated);
         settings = updated;
         lunaChannelToDiscordChannels = reverseMappings(updated);
+        updateExternalTranslationDemand();
         if (slashModeChanged && jda != null) synchronizePlayersSlashCommand(jda, updated, logger);
+    }
+
+    private void updateExternalTranslationDemand() {
+        ExternalTranslationDemandRegistration.update(lunaChat, settings, hasGateway(), logger);
     }
 
     public boolean hasGateway() { return jda != null && !closed.get(); }
@@ -247,6 +255,7 @@ public final class DiscordConnector implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        updateExternalTranslationDemand();
         pendingUntilReady().forEach(ignored -> release());
         publishRetries.close();
         closeJda(jda, logger);
