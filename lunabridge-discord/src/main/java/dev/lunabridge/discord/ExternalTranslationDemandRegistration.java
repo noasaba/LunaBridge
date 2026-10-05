@@ -18,13 +18,26 @@ final class ExternalTranslationDemandRegistration {
     static void update(Object api, DiscordSettings settings, boolean gatewayActive, Logger logger) {
         if (api == null) return;
         Map<String, Set<String>> demand = demandFor(settings, gatewayActive);
+        Method method;
         try {
-            Method method = api.getClass().getMethod(UPDATE_METHOD, String.class, Map.class);
-            method.invoke(api, INTEGRATION_ID, demand);
+            method = api.getClass().getMethod(UPDATE_METHOD, String.class, Map.class);
         } catch (NoSuchMethodException olderLunaChat) {
             // API versions before external-demand signaling continue relaying original text.
+            return;
+        }
+        try {
+            method.invoke(api, INTEGRATION_ID, demand);
         } catch (IllegalAccessException | InvocationTargetException | RuntimeException failure) {
-            logger.warn("Could not update LunaChat external translation demand; Minecraft messages will still relay without the optional translation.", failure);
+            logger.warn("Could not update LunaChat external translation demand; attempting to clear the previous demand snapshot.", failure);
+            clearDemandAfterFailure(api, method, logger);
+        }
+    }
+
+    private static void clearDemandAfterFailure(Object api, Method method, Logger logger) {
+        try {
+            method.invoke(api, INTEGRATION_ID, Map.of());
+        } catch (IllegalAccessException | InvocationTargetException | RuntimeException cleanupFailure) {
+            logger.warn("Could not clear LunaChat external translation demand after an update failure; stale demand may remain until the integration reconnects.", cleanupFailure);
         }
     }
 

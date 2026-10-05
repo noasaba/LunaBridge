@@ -260,6 +260,32 @@ class DiscordContractTest {
                 org.slf4j.LoggerFactory.getLogger(getClass())));
     }
 
+    @Test void failedExternalTranslationDemandUpdateBestEffortClearsPreviousSnapshot() {
+        AtomicInteger updateCalls = new AtomicInteger();
+        AtomicReference<Object[]> cleanupCall = new AtomicReference<>();
+        LunaChatIntegrationApi api = (LunaChatIntegrationApi) Proxy.newProxyInstance(
+                LunaChatIntegrationApi.class.getClassLoader(), new Class<?>[]{LunaChatIntegrationApi.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("updateExternalTranslationDemand")) {
+                        if (updateCalls.getAndIncrement() == 0) {
+                            throw new IllegalArgumentException("channel is not registered");
+                        }
+                        cleanupCall.set(arguments);
+                        return null;
+                    }
+                    return null;
+                });
+        DiscordSettings settings = new DiscordSettings("token", Map.of(
+                "discord-1", "550e8400-e29b-41d4-a716-446655440099"), Map.of());
+
+        ExternalTranslationDemandRegistration.update(api, settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+
+        assertEquals(2, updateCalls.get());
+        assertEquals("lunabridge.discord", cleanupCall.get()[0]);
+        assertEquals(Map.of(), cleanupCall.get()[1]);
+    }
+
     @Test void contextObserverIsPreferredAndLegacyObserverRemainsTheFallback() {
         var message = minecraftAcceptedMessage("hello");
         java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>> contextListener =
