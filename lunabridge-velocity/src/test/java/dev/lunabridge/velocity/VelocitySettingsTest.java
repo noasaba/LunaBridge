@@ -120,11 +120,40 @@ class VelocitySettingsTest {
     }
 
     @Test void invalidSourceLanguageIsRejected() throws Exception {
-        Files.writeString(directory.resolve("config.properties"), """
+        Path config = directory.resolve("config.properties");
+        String original = """
                 config-version=6
                 discord.channels.1307767610976243722.source-language=not_a_locale
-                """);
+                """;
+        Files.writeString(config, original);
         assertThrows(IllegalStateException.class, () -> VelocitySettings.load(directory));
+        assertEquals(original, Files.readString(config));
+        assertTrue(!Files.exists(directory.resolve("config.properties.v6.bak")));
+    }
+
+    @Test void continuedAndEscapedPropertiesSurviveMappingUpdates() throws Exception {
+        Path config = directory.resolve("config.properties");
+        String original = "config-version=7\n"
+                + "discord.token=keep-me\n"
+                + "operator.comment=first\\\n  second\n"
+                + "discord.channels.1307767610976243722.source\\-language=ja-JP\n";
+        Files.writeString(config, original);
+        VelocitySettings.saveMapping(directory, "1307767610976243722",
+                "550e8400-e29b-41d4-a716-446655440000");
+        assertEquals("ja-JP", VelocitySettings.load(directory).discord
+                .sourceLanguageForDiscordChannel("1307767610976243722"));
+        assertTrue(Files.readString(config).contains("operator.comment=first\\\n  second"));
+        VelocitySettings.removeMapping(directory, "1307767610976243722");
+        assertTrue(!Files.readString(config).contains("source\\-language"));
+    }
+
+    @Test void duplicateMappingsAreRejectedBeforeMigration() throws Exception {
+        Path config = directory.resolve("config.properties");
+        String original = "config-version=6\ndiscord.token=first\ndiscord.token=second\n";
+        Files.writeString(config, original);
+        assertThrows(IllegalStateException.class, () -> VelocitySettings.load(directory));
+        assertEquals(original, Files.readString(config));
+        assertTrue(!Files.exists(directory.resolve("config.properties.v6.bak")));
     }
 
     @Test void svsyncDistinguishesUnknownHiddenAndPublicState() {
