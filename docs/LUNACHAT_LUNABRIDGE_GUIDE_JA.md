@@ -7,10 +7,10 @@
 | 対象 | バージョン |
 | --- | --- |
 | LunaChat Paper / Velocity | `4.0.0-SNAPSHOT` |
-| LunaChat Integration API | `1.0.0-SNAPSHOT`（API major 1） |
+| LunaChat Integration API | `1.4.0`（API major 1） |
 | LunaChat network wire | `2`（`lunachat:network_v2`） |
-| LunaBridge Paper / Velocity | `0.3.0-beta.29` |
-| LunaBridge config schema | `5` |
+| LunaBridge Paper / Velocity | `0.3.0-beta.38` |
+| LunaBridge config schema | `7` |
 | Java | `25` |
 | Paper API | `26.2` |
 | Velocity API | `4.1.x` |
@@ -54,7 +54,7 @@ Paper
 Paperの`plugins`へ次の2本を入れます。
 
 - `LunaChat.jar`
-- `lunabridge-paper-standalone-0.3.0-beta.29.jar`
+- `lunabridge-paper-standalone-0.3.0-beta.38.jar`
 
 この構成ではLunaChatの`integration.sharePass`を空にします。
 
@@ -75,7 +75,7 @@ Paper backend A/B/...
 Velocityの`plugins`へ次の2本を入れます。
 
 - `LunaChat-Velocity.jar`
-- `lunabridge-velocity-0.3.0-beta.29.jar`
+- `lunabridge-velocity-0.3.0-beta.38.jar`
 
 各Paper backendの`plugins`へ次の1本だけを入れます。
 
@@ -157,26 +157,32 @@ Velocityと全Paperへ同じ`sharePass`を設定します。
 Velocityでは`plugins/lunabridge-velocity/config.properties`を使います。
 
 ```properties
-config-version=5
+config-version=7
 discord.token-file=/secure/path/discord-token
 discord.text-commands.enabled=true
 discord.commands.players.mode=both
 discord.commands.players.text-trigger=!p
 discord.minecraft-chat-format=[{channel}] {username}: {message}{japanized}
 discord.external-display-name-format=Discord:{username}
+discord.channels.123456789012345678.source-language=auto
 ```
 
 Paper単体では`plugins/LunaBridge-Paper-Standalone/config.yml`を使います。
 
 ```yaml
-config-version: 5
+config-version: 7
 discord:
   token-file: "/secure/path/discord-token"
   minecraft-chat-format: "[{channel}] {username}: {message}{japanized}"
   external-display-name-format: "Discord:{username}"
+bridges:
+  "123456789012345678":
+    source-language: "auto"
 ```
 
 inlineの`discord.token`も後方互換で利用できますが、`token-file`が優先されます。
+
+DiscordからMinecraftへ送る投稿の`source-language`は`auto`（既定）または明示的なBCP 47言語タグ（例: `ja`、`en-US`）を指定できます。`auto`ではURLやDiscord mention等を除いた本文をLunaChat API 1.2.0のローカル判定器で処理し、安全に判定できた`ja`/`en`のみ翻訳元として渡します。判定不能または旧API runtimeでは言語指定なしで投稿し、本文は拒否しません。明示言語は自動判定を上書きします。schema 6以前のmapped channelは、明示値を保持したまま未指定を`auto`へ移行します。
 
 ### 4.6 DiscordチャンネルをLunaChatへ接続
 
@@ -231,7 +237,7 @@ systemdでVelocityを起動していて後から標準入力コンソールを�
 | `{channel}` | LunaChatチャンネル名 |
 | `{username}` | プレイヤー表示名 |
 | `{message}` | Japanize結果を除いた元メッセージ |
-| `{japanized}` | 既定の1行Japanize suffix。存在する場合は先頭空白と括弧を含み、存在しない場合は空文字 |
+| `{japanized}` | 既定の1行Japanize suffix。意味翻訳ではなく、存在する場合は先頭空白と括弧を含み、存在しない場合は空文字 |
 
 二重波括弧の`{{message}}`形式も使用できます。
 
@@ -245,6 +251,8 @@ discord.minecraft-chat-format={username} @ {channel} > {message}{japanized}
 ```
 
 Minecraftのlegacy color/decoration codeはDiscord表示時だけ除去されます。LunaChat内部の確定メッセージやMinecraft側の描画は変更されません。Discord mentionは抑制されるため、プレイヤーが`@everyone`などを入力してもmentionとして発火しません。
+
+LunaChat API 1.3のaccepted-message context observerが利用できる場合、LunaChatが付与したDiscord向け`ja`訳文を`{message}`の末尾に`原文 (訳文)`として追加します。`{japanized}`は従来どおり独立して表示され、翻訳がない場合やsourceが日本語の場合は従来どおり原文だけです。API 1.3未満では旧observerへfallbackし、原文だけを表示します。
 
 ### 5.2 DiscordからMinecraft
 
@@ -326,7 +334,7 @@ Discordへの自動ログイン・初回ログイン・移動・退出・Vanish�
 ### 8.1 依存関係
 
 ```text
-com.github.ucchyocean:lunachat-api:1.0.0-SNAPSHOT
+com.github.ucchyocean:lunachat-api:1.4.0
 ```
 
 依存は`compileOnly`または`provided`にしてください。API JARをconsumer pluginへshadeしてはいけません。providerとconsumerが同じclass identityを共有できなくなるためです。API artifact自体はBukkit、Velocity、JDA、暗号・wire型へ依存しません。
@@ -564,7 +572,7 @@ rollback時は停止した状態でbackupと対応するJARを戻します。将
 | --- | --- | --- |
 | `LunaChat.jar` | Paper | Minecraft chat本体、standalone authorityまたはnetwork edge |
 | `LunaChat-Velocity.jar` | Velocity | network authority、API provider |
-| `lunabridge-paper-standalone-0.3.0-beta.29.jar` | standalone Paperのみ | Discord connector |
-| `lunabridge-velocity-0.3.0-beta.29.jar` | Velocityのみ | network構成のDiscord connector |
+| `lunabridge-paper-standalone-0.3.0-beta.38.jar` | standalone Paperのみ | Discord connector |
+| `lunabridge-velocity-0.3.0-beta.38.jar` | Velocityのみ | network構成のDiscord connector |
 
 迷った場合は、単体PaperならPaper用2本、Velocity networkならVelocity用2本と各Paper用`LunaChat.jar`だけを配置してください。

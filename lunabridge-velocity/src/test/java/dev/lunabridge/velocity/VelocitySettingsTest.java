@@ -2,13 +2,17 @@ package dev.lunabridge.velocity;
 
 import com.noasaba.svsync.api.SVSyncApi;
 import com.noasaba.svsync.api.Visibility;
-import com.noasaba.svsync.api.VisibilityChange;
 import com.velocitypowered.api.network.ListenerType;
+import com.velocitypowered.api.plugin.PluginContainer;
+import com.velocitypowered.api.plugin.PluginManager;
+import com.velocitypowered.api.proxy.ProxyServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -32,9 +36,10 @@ class VelocitySettingsTest {
         assertEquals("550e8400-e29b-41d4-a716-446655440000",
                 settings.discord.discordChannelToLunaChatChannelId().get("1307767610976243722"));
         String persisted = Files.readString(directory.resolve("config.properties"));
-        assertTrue(persisted.contains("config-version=5"));
+        assertTrue(persisted.contains("config-version=7"));
         assertEquals("Discord:{username}", settings.discord.option("discord.external-display-name-format", ""));
         assertTrue(persisted.contains("discord.minecraft-chat-format="));
+        assertTrue(persisted.contains("discord.channels.1307767610976243722.source-language=auto"));
         assertEquals("[{channel}] {username}: {message}{japanized}",
                 settings.discord.option("discord.minecraft-chat-format", ""));
         assertTrue(Files.exists(directory.resolve("config.properties.v2.bak")));
@@ -77,15 +82,16 @@ class VelocitySettingsTest {
                 "550e8400-e29b-41d4-a716-446655440000");
         String persisted = Files.readString(directory.resolve("config.properties"));
         assertTrue(persisted.contains("discord.token=keep-me"));
-        assertTrue(persisted.contains("config-version=5"));
+        assertTrue(persisted.contains("config-version=7"));
         assertTrue(persisted.contains("discord.channels.1307767610976243722.lunachat-channel-id="
                 + "550e8400-e29b-41d4-a716-446655440000"));
+        assertTrue(persisted.contains("discord.channels.1307767610976243722.source-language=auto"));
     }
 
     @Test void mappingUpdatesPreserveCommentsAndCanBeRemoved() throws Exception {
         Files.writeString(directory.resolve("config.properties"), """
                 # Keep this operator note
-                config-version=5
+                config-version=6
                 discord.token=keep-me
                 discord.minecraft-chat-format=[{channel}] {username}: {message}{japanized}
                 discord.external-display-name-format=Discord:{username}
@@ -99,24 +105,171 @@ class VelocitySettingsTest {
         assertTrue(!persisted.contains("discord.channels.1307767610976243722"));
     }
 
+    @Test void sourceLanguageSurvivesMigrationAndIsRemovedWithItsMapping() throws Exception {
+        Files.writeString(directory.resolve("config.properties"), """
+                config-version=5
+                discord.token=keep-me
+                discord.channels.1307767610976243722.lunachat-channel-id=550e8400-e29b-41d4-a716-446655440000
+                discord.channels.1307767610976243722.source-language=ja-JP
+                """);
+        VelocitySettings settings = VelocitySettings.load(directory);
+        assertEquals("ja-JP", settings.discord.sourceLanguageForDiscordChannel("1307767610976243722"));
+        assertTrue(Files.readString(directory.resolve("config.properties")).contains("config-version=7"));
+        VelocitySettings.removeMapping(directory, "1307767610976243722");
+        assertTrue(!Files.readString(directory.resolve("config.properties")).contains("source-language"));
+    }
+
+    @Test void invalidSourceLanguageIsRejected() throws Exception {
+        Files.writeString(directory.resolve("config.properties"), """
+                config-version=6
+                discord.channels.1307767610976243722.source-language=not_a_locale
+                """);
+        assertThrows(IllegalStateException.class, () -> VelocitySettings.load(directory));
+    }
+
     @Test void svsyncDistinguishesUnknownHiddenAndPublicState() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(!SVSyncVisibilityProvider.isPublic(state(false, false), playerId));
-        assertTrue(!SVSyncVisibilityProvider.isPublic(state(true, true), playerId));
-        assertTrue(SVSyncVisibilityProvider.isPublic(state(true, false), playerId));
         var logger = org.slf4j.LoggerFactory.getLogger("test");
+        assertTrue(!new SVSyncApiAccess(state(false, false), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
+        assertTrue(!new SVSyncApiAccess(state(true, true), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
+        assertTrue(new SVSyncApiAccess(state(true, false), logger, ignored -> { }).visibility(playerId)
+                .equals(SVSyncVisibilityProvider.Visibility.PUBLIC));
         assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN,
-                new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(false, false), logger, ignored -> { })).visibility(playerId));
         assertEquals(SVSyncVisibilityProvider.Visibility.HIDDEN,
-                new SVSyncVisibilityProvider(state(true, true), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(true, true), logger, ignored -> { })).visibility(playerId));
         assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
-                new SVSyncVisibilityProvider(state(true, false), logger, ignored -> { }).visibility(playerId));
+                new SVSyncVisibilityProvider(new SVSyncApiAccess(state(true, false), logger, ignored -> { })).visibility(playerId));
     }
 
     @Test void unavailableSvsyncApiIsNotOperational() {
         var logger = org.slf4j.LoggerFactory.getLogger("test");
-        assertTrue(!new SVSyncVisibilityProvider(null, logger, ignored -> { }).isOperational());
-        assertTrue(new SVSyncVisibilityProvider(state(false, false), logger, ignored -> { }).isOperational());
+        assertTrue(!SVSyncVisibilityProvider.unavailable().isOperational());
+        assertTrue(new SVSyncVisibilityProvider(new SVSyncApiAccess(state(false, false), logger, ignored -> { })).isOperational());
+    }
+
+    @Test void svsyncAccessFactoryIsPublicAndCallableThroughTheProductionReflectionSignature() throws Exception {
+        var factory = SVSyncApiAccess.class.getMethod("create", Object.class,
+                org.slf4j.Logger.class, java.util.function.Consumer.class);
+        assertTrue(Modifier.isPublic(factory.getModifiers()));
+        assertTrue(Modifier.isStatic(factory.getModifiers()));
+
+        java.util.function.Consumer<SVSyncVisibilityProvider.Change> listener = ignored -> { };
+        var access = (SVSyncVisibilityProvider.Access) factory.invoke(null, state(true, false),
+                org.slf4j.LoggerFactory.getLogger("test"), listener);
+        assertEquals(SVSyncVisibilityProvider.Visibility.PUBLIC,
+                access.visibility(UUID.fromString("550e8400-e29b-41d4-a716-446655440000")));
+        access.close();
+    }
+
+    @Test void installedSvsyncWithoutApiClassesUsesFailClosedFallback() throws Exception {
+        String facadeName = SVSyncVisibilityProvider.class.getName();
+        String accessName = SVSyncApiAccess.class.getName();
+        ClassLoader parent = LunaBridgeVelocityPlugin.class.getClassLoader();
+        ClassLoader withoutSvsync = new ClassLoader(parent) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("com.noasaba.svsync.api.")) throw new ClassNotFoundException(name);
+                boolean bridgeClass = name.equals(facadeName) || name.startsWith(facadeName + "$")
+                        || name.equals(accessName);
+                if (!bridgeClass) return super.loadClass(name, resolve);
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> loaded = findLoadedClass(name);
+                    if (loaded == null) {
+                        String resource = name.replace('.', '/') + ".class";
+                        try (var stream = parent.getResourceAsStream(resource)) {
+                            if (stream == null) throw new ClassNotFoundException(name);
+                            byte[] bytecode = stream.readAllBytes();
+                            loaded = defineClass(name, bytecode, 0, bytecode.length);
+                        } catch (java.io.IOException failure) {
+                            throw new ClassNotFoundException(name, failure);
+                        }
+                    }
+                    if (resolve) resolveClass(loaded);
+                    return loaded;
+                }
+            }
+        };
+
+        PluginContainer container = (PluginContainer) Proxy.newProxyInstance(parent,
+                new Class<?>[]{PluginContainer.class}, (proxy, method, args) ->
+                        method.getName().equals("getInstance") ? java.util.Optional.of(new Object()) : null);
+        PluginManager pluginManager = (PluginManager) Proxy.newProxyInstance(parent,
+                new Class<?>[]{PluginManager.class}, (proxy, method, args) ->
+                        method.getName().equals("getPlugin") ? java.util.Optional.of(container) : null);
+        ProxyServer proxy = (ProxyServer) Proxy.newProxyInstance(parent,
+                new Class<?>[]{ProxyServer.class}, (instance, method, args) ->
+                        method.getName().equals("getPluginManager") ? pluginManager : null);
+
+        Class<?> facade = Class.forName(facadeName, true, withoutSvsync);
+        var find = facade.getDeclaredMethod("find", ProxyServer.class, org.slf4j.Logger.class,
+                java.util.function.Consumer.class);
+        find.setAccessible(true);
+        java.util.function.Consumer<Object> listener = ignored -> { };
+        Object provider = ((java.util.Optional<?>) find.invoke(null, proxy,
+                org.slf4j.LoggerFactory.getLogger("test"), listener)).orElseThrow();
+        var isOperational = facade.getDeclaredMethod("isOperational");
+        isOperational.setAccessible(true);
+        assertTrue(!((Boolean) isOperational.invoke(provider)));
+        var visibility = facade.getDeclaredMethod("visibility", UUID.class);
+        visibility.setAccessible(true);
+        assertEquals("UNKNOWN", visibility.invoke(provider,
+                UUID.fromString("550e8400-e29b-41d4-a716-446655440000")).toString());
+    }
+
+    @Test void velocityPluginMainClassLinksWithoutSvsyncApiClasses() throws Exception {
+        String pluginClassName = LunaBridgeVelocityPlugin.class.getName();
+        String visibilityFacadeName = SVSyncVisibilityProvider.class.getName();
+        ClassLoader parent = LunaBridgeVelocityPlugin.class.getClassLoader();
+        ClassLoader withoutSvsync = new ClassLoader(parent) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("com.noasaba.svsync.api.")) throw new ClassNotFoundException(name);
+                boolean bridgeClass = name.equals(pluginClassName) || name.equals(visibilityFacadeName)
+                        || name.startsWith(visibilityFacadeName + "$");
+                if (!bridgeClass) return super.loadClass(name, resolve);
+                synchronized (getClassLoadingLock(name)) {
+                    Class<?> loaded = findLoadedClass(name);
+                    if (loaded == null) {
+                        String resource = name.replace('.', '/') + ".class";
+                        try (var stream = parent.getResourceAsStream(resource)) {
+                            if (stream == null) throw new ClassNotFoundException(name);
+                            byte[] bytecode = stream.readAllBytes();
+                            loaded = defineClass(name, bytecode, 0, bytecode.length);
+                        } catch (java.io.IOException failure) {
+                            throw new ClassNotFoundException(name, failure);
+                        }
+                    }
+                    if (resolve) resolveClass(loaded);
+                    return loaded;
+                }
+            }
+        };
+
+        Class<?> pluginClass = Class.forName(pluginClassName, true, withoutSvsync);
+        Class<?> visibilityFacade = Class.forName(visibilityFacadeName, true, withoutSvsync);
+        assertEquals(withoutSvsync, pluginClass.getClassLoader());
+        assertEquals(withoutSvsync, visibilityFacade.getClassLoader());
+        assertTrue(pluginClass.getDeclaredMethods().length > 0);
+    }
+
+    @Test void runtimeVisibilityLookupFailureMakesSvsyncFailClosed() {
+        var provider = new SVSyncVisibilityProvider(new SVSyncApiAccess(new SVSyncApi() {
+            @Override public boolean hasState(UUID playerId) { return false; }
+            @Override public boolean isVanished(UUID playerId) { return false; }
+            @Override public com.noasaba.svsync.api.Visibility getVisibility(UUID playerId) {
+                throw new IllegalStateException("synthetic lookup failure");
+            }
+            @Override public com.noasaba.svsync.api.SVSyncSubscription addVisibilityListener(
+                    com.noasaba.svsync.api.VisibilityListener listener) { return () -> { }; }
+        }, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }));
+        UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+        assertTrue(provider.isOperational());
+        assertEquals(SVSyncVisibilityProvider.Visibility.UNKNOWN, provider.visibility(playerId));
+        assertTrue(!provider.isOperational());
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, provider.isOperational(),
+                provider.visibility(playerId), true));
+        provider.close();
     }
 
     @Test void unknownVisibilityFallsBackWithoutRevealingKnownHiddenPlayers() {
@@ -132,24 +285,41 @@ class VelocitySettingsTest {
                 SVSyncVisibilityProvider.Visibility.HIDDEN, true));
     }
 
+    @Test void playerListUsesTheDocumentedSvsyncVisibilityFallbackPolicy() {
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(false, false,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, false,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.PUBLIC, null));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.HIDDEN, true));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, null));
+        assertTrue(LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, true));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldListPlayer(true, true,
+                SVSyncVisibilityProvider.Visibility.UNKNOWN, false));
+    }
+
     @Test void svsyncExplicitReappearIsTheOnlyVisibilityChangeThatAnnouncesLogin() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, true, "main", 1)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 2)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, false, "main", 3)));
+        assertTrue(LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldNotifyReappear(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, false, "main")));
     }
 
     @Test void initialPublicStateCompletesPendingPresenceButHiddenNeverDoes() {
         UUID playerId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
-        assertTrue(LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.PUBLIC, true, "main", 1)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.UNKNOWN, Visibility.HIDDEN, true, "main", 2)));
-        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new VisibilityChange(
-                playerId, Visibility.HIDDEN, Visibility.PUBLIC, true, "main", 3)));
+        assertTrue(LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.UNKNOWN, SVSyncVisibilityProvider.Visibility.HIDDEN, true, "main")));
+        assertTrue(!LunaBridgeVelocityPlugin.shouldCompletePendingPresence(new SVSyncVisibilityProvider.Change(
+                playerId, SVSyncVisibilityProvider.Visibility.HIDDEN, SVSyncVisibilityProvider.Visibility.PUBLIC, true, "main")));
     }
 
     @Test void svsyncVisibilitySubscriptionIsClosed() {
@@ -163,7 +333,7 @@ class VelocitySettingsTest {
                 return () -> closed.set(true);
             }
         };
-        new SVSyncVisibilityProvider(api, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }).close();
+        new SVSyncApiAccess(api, org.slf4j.LoggerFactory.getLogger("test"), ignored -> { }).close();
         assertTrue(closed.get());
     }
 

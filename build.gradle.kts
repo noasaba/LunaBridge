@@ -19,6 +19,7 @@ subprojects {
     repositories {
         mavenCentral()
         maven("https://repo.papermc.io/repository/maven-public/")
+        maven("https://raw.githubusercontent.com/ucchyocean/mvn-repo/master")
     }
 
     val release = if (name == "lunabridge-velocity") velocityJavaVersion.toInt() else paperJavaVersion.toInt()

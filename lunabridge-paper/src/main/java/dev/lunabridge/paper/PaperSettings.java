@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 
 final class PaperSettings {
-    private static final int CURRENT_SCHEMA = 5;
+    private static final int CURRENT_SCHEMA = 7;
     final DiscordSettings discord;
 
     private PaperSettings(DiscordSettings discord) { this.discord = discord; }
@@ -25,6 +25,7 @@ final class PaperSettings {
         int version = config.getInt("config-version", 0);
         if (version > CURRENT_SCHEMA) throw new IllegalStateException("configuration schema is newer than this LunaBridge build");
         migrateLegacy(plugin, config);
+        migrateSourceLanguages(config, version);
         if (!config.contains("discord.minecraft-chat-format")) {
             config.set("discord.minecraft-chat-format", DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT);
         }
@@ -35,14 +36,21 @@ final class PaperSettings {
         plugin.saveConfig();
 
         Map<String, String> mappings = new LinkedHashMap<>();
+        Map<String, String> channelOptions = new LinkedHashMap<>();
         ConfigurationSection bridges = config.getConfigurationSection("bridges");
         if (bridges != null) for (String discordChannelId : bridges.getKeys(false)) {
+            if (!discordChannelId.matches("[0-9]{5,32}")) throw new IllegalStateException("invalid Discord channel id");
+            String sourceLanguage = bridges.getString(discordChannelId + ".source-language", "");
+            try { sourceLanguage = DiscordSettings.normalizeSourceLanguage(sourceLanguage); }
+            catch (IllegalArgumentException invalid) { throw new IllegalStateException("invalid source-language for Discord channel " + discordChannelId, invalid); }
+            if (!sourceLanguage.isBlank()) channelOptions.put("discord.channels." + discordChannelId + ".source-language", sourceLanguage);
             String stableId = bridges.getString(discordChannelId + ".lunachat-channel-id", "").trim();
             if (stableId.isEmpty()) continue;
             validateMapping(discordChannelId, stableId);
             if (mappings.put(discordChannelId, stableId) != null) throw new IllegalStateException("duplicate Discord channel mapping");
         }
         Map<String, String> options = new LinkedHashMap<>();
+        options.putAll(channelOptions);
         options.put("discord.minecraft-chat-format", config.getString("discord.minecraft-chat-format",
                 DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT));
         options.put("discord.external-display-name-format", config.getString("discord.external-display-name-format",
@@ -70,7 +78,25 @@ final class PaperSettings {
         validateMapping(discordChannelId, stableId);
         plugin.getConfig().set("config-version", CURRENT_SCHEMA);
         plugin.getConfig().set("bridges." + discordChannelId + ".lunachat-channel-id", stableId);
+        String sourceLanguagePath = "bridges." + discordChannelId + ".source-language";
+        if (plugin.getConfig().getString(sourceLanguagePath, "").isBlank()) {
+            plugin.getConfig().set(sourceLanguagePath, "auto");
+        }
         plugin.saveConfig();
+    }
+
+    static void migrateSourceLanguages(FileConfiguration config, int previousSchema) {
+        if (previousSchema >= CURRENT_SCHEMA) return;
+        ConfigurationSection bridges = config.getConfigurationSection("bridges");
+        if (bridges == null) return;
+        for (String discordChannelId : bridges.getKeys(false)) {
+            String channelPath = "bridges." + discordChannelId;
+            if (config.getString(channelPath + ".lunachat-channel-id", "").isBlank()) continue;
+            String sourceLanguagePath = channelPath + ".source-language";
+            if (config.getString(sourceLanguagePath, "").isBlank()) {
+                config.set(sourceLanguagePath, "auto");
+            }
+        }
     }
 
     static void removeMapping(JavaPlugin plugin, String discordChannelId) {

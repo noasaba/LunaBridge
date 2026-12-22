@@ -5,14 +5,11 @@ plugins {
 
 val paperApiVersion = project.property("paperApiVersion").toString()
 val lunaChatApiVersion = project.property("lunaChatApiVersion").toString()
-val lunaChatApiJar = providers.gradleProperty("lunaChatApiJar").orNull
+val configuredLunaChatApiJar = providers.gradleProperty("lunaChatApiJar").orNull
+val siblingLunaChatApiJar = rootProject.file("../LunaChat/lunachat-api/target/lunachat-api-$lunaChatApiVersion.jar")
+    .takeIf { it.isFile }?.absolutePath
+val lunaChatApiJar = configuredLunaChatApiJar ?: siblingLunaChatApiJar
 val pluginVersion = version.toString()
-
-repositories {
-    mavenCentral()
-    maven("https://repo.papermc.io/repository/maven-public/")
-    maven("https://raw.githubusercontent.com/ucchyocean/mvn-repo/master")
-}
 
 dependencies {
     implementation(project(":lunabridge-discord"))

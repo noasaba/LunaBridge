@@ -18,6 +18,14 @@ Minecraft to Discord uses only `api.messages().observeAcceptedMessages(...)`. Th
 
 Discord to Minecraft uses only `api.messages().publishExternal(...)`. The request contains `ExternalMessageIdentity("lunabridge:discord", discordMessageId)` and `MessageAuthor.External("lunabridge:discord", discordUserId, displayName)`. Retry is bounded by queue capacity, attempts, exponential backoff, and the request lifetime. `DUPLICATE` is success; terminal results are not retried; `retryable()` is honored for retryable failures.
 
+The mapped channel's `source-language` defaults to `auto`. In that mode, the
+Discord message text is stripped of URLs and Discord markup only for the local
+LunaChat `SourceLanguageDetector` input; the original content and attachments
+remain unchanged for `publishExternal`. A safe `ja`/`en` result is sent through
+the API 1.2 source-language overload. Missing detector APIs, ambiguous input,
+or unsupported text fall back to the legacy no-language publish path. An
+explicit BCP 47 value bypasses detection.
+
 No bridge class handles Paper plugin messages, handshake, secure frames, ACKs, replay windows, carrier selection, backend routing, remote injection, or legacy LunaChat events.
 
 ## Delivery limits

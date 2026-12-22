@@ -1,5 +1,6 @@
 package dev.lunabridge.discord;
 
+import com.github.ucchyocean.lunachat.api.SourceLanguageDetector;
 import com.github.ucchyocean.lunachat.api.ApiVersion;
 import com.github.ucchyocean.lunachat.api.Capability;
 import com.github.ucchyocean.lunachat.api.ChannelQueryService;
@@ -24,8 +25,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.lang.reflect.Proxy;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
@@ -92,6 +95,18 @@ class DiscordContractTest {
 
         assertEquals(Set.of("1307767610976243722", "1307767610976243723"),
                 new HashSet<>(DiscordConnector.reverseMappings(settings).get(stableId)));
+    }
+
+    @Test void threadInheritsParentMappingAndSourceLanguageUnlessDirectlyMapped() {
+        String parentId = "1307767610976243722";
+        String threadId = "1307767610976243723";
+        String channelId = "550e8400-e29b-41d4-a716-446655440000";
+        DiscordSettings settings = new DiscordSettings("token", Map.of(parentId, channelId), Map.of(
+                "discord.channels." + parentId + ".source-language", "ja"));
+        assertEquals(parentId, DiscordConnector.mappedDiscordChannelId(settings, threadId, parentId));
+        assertEquals("ja", settings.sourceLanguageForDiscordChannel(
+                DiscordConnector.mappedDiscordChannelId(settings, threadId, parentId)));
+        assertEquals(threadId, DiscordConnector.mappedDiscordChannelId(settings, threadId, null));
     }
 
     @Test void doctorClassifiesNonReadyNetworkStates() {
@@ -203,6 +218,148 @@ class DiscordContractTest {
                 "[{channel}] {username}: {message}{japanized}"));
     }
 
+    @Test void minecraftRelayAddsJapaneseContextTranslationWithoutMixingJapanizeSuffix() {
+        var message = minecraftAcceptedMessage("hello §6(ハロー)");
+        String translation = DiscordConnector.translationForDiscord("en-US", Map.of("ja-JP", "こんにちは"));
+
+        assertEquals("[global] noa_berry: hello (こんにちは) (ハロー)",
+                DiscordConnector.minecraftRelayText(message,
+                        "[{channel}] {username}: {message}{japanized}", translation));
+        assertEquals("", DiscordConnector.translationForDiscord("ja", Map.of("ja", "こんにちは")));
+        assertEquals("", DiscordConnector.translationForDiscord("en", Map.of()));
+        assertEquals("", DiscordConnector.translationForDiscord("en", Map.of("fr", "bonjour")));
+    }
+
+    @Test void externalTranslationDemandTracksOnlyMappedChannelsAndSafelyIgnoresLegacyApi() {
+        AtomicReference<Object[]> update = new java.util.concurrent.atomic.AtomicReference<>();
+        LunaChatIntegrationApi api = (LunaChatIntegrationApi) Proxy.newProxyInstance(
+                LunaChatIntegrationApi.class.getClassLoader(), new Class<?>[]{LunaChatIntegrationApi.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("updateExternalTranslationDemand")) {
+                        update.set(arguments);
+                        return null;
+                    }
+                    return null;
+                });
+        DiscordSettings settings = new DiscordSettings("token", Map.of(
+                "discord-1", "550e8400-e29b-41d4-a716-446655440000",
+                "discord-2", "550e8400-e29b-41d4-a716-446655440000",
+                "discord-3", "550e8400-e29b-41d4-a716-446655440001"), Map.of());
+
+        ExternalTranslationDemandRegistration.update(api, settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        assertEquals("lunabridge.discord", update.get()[0]);
+        assertEquals(Map.of(
+                "550e8400-e29b-41d4-a716-446655440000", Set.of("ja"),
+                "550e8400-e29b-41d4-a716-446655440001", Set.of("ja")), update.get()[1]);
+
+        ExternalTranslationDemandRegistration.update(api, settings, false,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        assertEquals(Map.of(), update.get()[1]);
+        assertDoesNotThrow(() -> ExternalTranslationDemandRegistration.update(new Object(), settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass())));
+    }
+
+    @Test void failedExternalTranslationDemandUpdateBestEffortClearsPreviousSnapshot() {
+        AtomicInteger updateCalls = new AtomicInteger();
+        AtomicReference<Object[]> cleanupCall = new AtomicReference<>();
+        LunaChatIntegrationApi api = (LunaChatIntegrationApi) Proxy.newProxyInstance(
+                LunaChatIntegrationApi.class.getClassLoader(), new Class<?>[]{LunaChatIntegrationApi.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("updateExternalTranslationDemand")) {
+                        if (updateCalls.getAndIncrement() == 0) {
+                            throw new IllegalArgumentException("channel is not registered");
+                        }
+                        cleanupCall.set(arguments);
+                        return null;
+                    }
+                    return null;
+                });
+        DiscordSettings settings = new DiscordSettings("token", Map.of(
+                "discord-1", "550e8400-e29b-41d4-a716-446655440099"), Map.of());
+
+        ExternalTranslationDemandRegistration.update(api, settings, true,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+
+        assertEquals(2, updateCalls.get());
+        assertEquals("lunabridge.discord", cleanupCall.get()[0]);
+        assertEquals(Map.of(), cleanupCall.get()[1]);
+    }
+
+    @Test void contextObserverIsPreferredAndLegacyObserverRemainsTheFallback() {
+        var message = minecraftAcceptedMessage("hello");
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>> contextListener =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicInteger contextRegistrations = new AtomicInteger();
+        AtomicInteger legacyRegistrations = new AtomicInteger();
+        AtomicBoolean closed = new AtomicBoolean();
+        ContextGateway contextGateway = (ContextGateway) Proxy.newProxyInstance(
+                ContextGateway.class.getClassLoader(), new Class<?>[]{ContextGateway.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("observeAcceptedMessageContexts")) {
+                        contextRegistrations.incrementAndGet();
+                        @SuppressWarnings("unchecked")
+                        var listener = (java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>) arguments[0];
+                        contextListener.set(listener);
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> closed.set(true);
+                    }
+                    if (method.getName().equals("observeAcceptedMessages")) {
+                        legacyRegistrations.incrementAndGet();
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
+                    return null;
+                });
+        java.util.concurrent.atomic.AtomicReference<AcceptedMessageObserver.Delivery> observed =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        var subscription = AcceptedMessageObserver.subscribe(contextGateway, observed::set);
+        contextListener.get().accept(new com.github.ucchyocean.lunachat.api.AcceptedMessageContext(
+                message, "en", Map.of("ja", "こんにちは")));
+
+        assertEquals(1, contextRegistrations.get());
+        assertEquals(0, legacyRegistrations.get());
+        assertEquals("en", observed.get().sourceLanguage());
+        assertEquals("こんにちは", observed.get().translations().get("ja"));
+        subscription.close();
+        assertTrue(closed.get());
+
+        java.util.concurrent.atomic.AtomicReference<AcceptedMessageObserver.Delivery> legacyObserved =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        MessageGateway legacyGateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
+                new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("observeAcceptedMessageContexts")) {
+                        @SuppressWarnings("unchecked")
+                        var listener = (java.util.function.Consumer<com.github.ucchyocean.lunachat.api.AcceptedMessageContext>) arguments[0];
+                        listener.accept(new com.github.ucchyocean.lunachat.api.AcceptedMessageContext(message, ""));
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
+                    if (method.getName().equals("observeAcceptedMessages")) {
+                        @SuppressWarnings("unchecked")
+                        var listener = (com.github.ucchyocean.lunachat.api.AcceptedMessageListener) arguments[0];
+                        listener.onAccepted(message);
+                        return (com.github.ucchyocean.lunachat.api.Subscription) () -> { };
+                    }
+                    return null;
+                });
+        AcceptedMessageObserver.subscribe(legacyGateway, legacyObserved::set);
+        assertEquals(message, legacyObserved.get().message());
+        assertEquals("", legacyObserved.get().sourceLanguage());
+        assertTrue(legacyObserved.get().translations().isEmpty());
+    }
+
+    private static com.github.ucchyocean.lunachat.api.AcceptedMessage minecraftAcceptedMessage(String content) {
+        Instant created = Instant.parse("2026-08-25T00:00:00Z");
+        return new com.github.ucchyocean.lunachat.api.AcceptedMessage(UUID.randomUUID(),
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
+                "global", new com.github.ucchyocean.lunachat.api.MessageOrigin(
+                com.github.ucchyocean.lunachat.api.OriginKind.MINECRAFT, "lunachat.minecraft", UUID.randomUUID().toString()),
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.Player(UUID.randomUUID(), "noa_berry", "noa_berry"),
+                "backend", content, created, created.plus(Duration.ofMinutes(5)));
+    }
+
+    private interface ContextGateway extends MessageGateway {
+    }
+
     @Test void officialApiRecordConstructionUsesDiscordIdentityContract() {
         var channel = new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000");
         var identity = new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "123");
@@ -228,6 +385,31 @@ class DiscordContractTest {
                 DiscordConnector.externalContent("look", List.of("https://cdn.discordapp.com/attachments/image.png",
                         "https://cdn.discordapp.com/attachments/second.gif")));
         assertEquals("text", DiscordConnector.externalContent("text", List.of()));
+    }
+
+    @Test void externalContentKeepsBoundaryLengthUrlWithoutThrowingOrTruncatingIt() {
+        String url = "https://x/" + "a".repeat(DiscordText.MAX_LENGTH - "https://x/".length());
+        assertEquals(DiscordText.MAX_LENGTH, url.length());
+        assertEquals(url, DiscordConnector.externalContent("caption", List.of(url)));
+        assertEquals(url, DiscordConnector.externalContent("caption", List.of(url, "https://x/too-long")));
+    }
+
+    @Test void formatDoesNotExpandPlaceholdersInsideInsertedValues() {
+        Map<String, String> placeholders = new java.util.LinkedHashMap<>();
+        placeholders.put("message", "literal {username} and {{username}}");
+        placeholders.put("username", "Alice");
+        assertEquals("literal {username} and {{username}}", DiscordConnector.format("{message}", placeholders));
+        assertEquals("{{unknown}} Alice", DiscordConnector.format("{{unknown}} {username}", placeholders));
+    }
+
+    @Test void playersModesIgnoreSurroundingWhitespaceConsistently() {
+        DiscordSettings settings = new DiscordSettings("", Map.of(), Map.of(
+                "discord.commands.players.mode", "both "));
+        assertTrue(DiscordConnector.textPlayersEnabled(settings));
+        assertTrue(DiscordConnector.playersSlashEnabled(settings));
+        settings = new DiscordSettings("", Map.of(), Map.of("discord.commands.players.mode", " text\t"));
+        assertTrue(DiscordConnector.textPlayersEnabled(settings));
+        assertFalse(DiscordConnector.playersSlashEnabled(settings));
     }
 
     @Test void externalPublishDiagnosticsCorrelateAdmissionWithoutLoggingContent() {
@@ -336,7 +518,7 @@ class DiscordContractTest {
     @Test void nonRetryablePublishResultIsTerminal() {
         AtomicInteger attempts = new AtomicInteger();
         var executor = Executors.newSingleThreadScheduledExecutor();
-        var queue = new BoundedPublishRetryQueue(1, 5, request -> {
+        var queue = new BoundedPublishRetryQueue(1, 5, (request, sourceLanguage) -> {
             attempts.incrementAndGet();
             return CompletableFuture.completedFuture(
                     com.github.ucchyocean.lunachat.api.ExternalPublishResult.rejected(
@@ -351,6 +533,149 @@ class DiscordContractTest {
         assertEquals(1, attempts.get());
         assertEquals(0, queue.pendingCount());
         queue.close();
+    }
+
+    @Test void pendingPublishExpiresEvenWhenStageNeverCompletesAndLateCompletionCannotRemoveNewEntry()
+            throws Exception {
+        var executor = Executors.newSingleThreadScheduledExecutor();
+        var stages = new java.util.concurrent.CopyOnWriteArrayList<CompletableFuture<
+                com.github.ucchyocean.lunachat.api.ExternalPublishResult>>();
+        var observedLanguages = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var queue = new BoundedPublishRetryQueue(1, 5, (request, sourceLanguage) -> {
+            observedLanguages.add(sourceLanguage);
+            CompletableFuture<com.github.ucchyocean.lunachat.api.ExternalPublishResult> stage = new CompletableFuture<>();
+            stages.add(stage);
+            return stage;
+        }, executor, Clock.systemUTC());
+        var identity = new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "123");
+        var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"), identity,
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.External("lunabridge:discord", "456", "Alice"),
+                "hello", Instant.now(), Duration.ofSeconds(1));
+        assertTrue(queue.submit(request, " ja-JP "));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (queue.pendingCount() != 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(0, queue.pendingCount());
+
+        var replacement = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                request.channelId(), identity, request.author(), "replacement", Instant.now(), Duration.ofSeconds(5));
+        assertTrue(queue.submit(replacement));
+        assertEquals(2, stages.size());
+        assertEquals(List.of("ja-JP", ""), observedLanguages);
+        stages.get(0).complete(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED, java.util.UUID.randomUUID(), false, "ACCEPTED"));
+        assertEquals(1, queue.pendingCount());
+        stages.get(1).complete(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED, java.util.UUID.randomUUID(), false, "ACCEPTED"));
+        assertEquals(0, queue.pendingCount());
+        queue.close();
+    }
+
+    @Test void sourceLanguageIsOptionalAndValidatedAsLanguageTag() {
+        DiscordSettings settings = new DiscordSettings("token", Map.of(), Map.of(
+                "discord.channels.1307767610976243722.source-language", " ja-JP "));
+        assertEquals("ja-JP", settings.sourceLanguageForDiscordChannel("1307767610976243722"));
+        assertEquals("", settings.sourceLanguageForDiscordChannel("1307767610976243723"));
+        assertThrows(IllegalArgumentException.class,
+                () -> DiscordSettings.normalizeSourceLanguage("not_a_locale"));
+        assertEquals("auto", DiscordSettings.normalizeSourceLanguage(" AUTO "));
+    }
+
+    @Test void automaticSourceLanguageUsesLocalDetectorOnTextWithoutUrlsOrDiscordMentions() throws Exception {
+        String raw = "Hello 世界 https://example.org/path <@123456789012345678> "
+                + "<@&123456789012345678> <#123456789012345678> @everyone";
+        String detectorInput = DiscordSourceLanguage.detectionInput(raw);
+        assertEquals("Hello 世界", detectorInput);
+        assertEquals(SourceLanguageDetector.detect(detectorInput),
+                DiscordSourceLanguage.detect(detectorInput, SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("en", DiscordSourceLanguage.resolve("auto", raw, SourceLanguageDetector.class.getClassLoader()));
+        assertEquals(raw, DiscordConnector.externalContent(raw, List.of()));
+    }
+
+    @Test void explicitSourceLanguageOverridesAutomaticDetectionAndUnknownIsSafe() throws Exception {
+        ClassLoader unavailable = new ClassLoader(null) { };
+        assertEquals("en-US", DiscordSourceLanguage.resolve("en-US", "日本語", unavailable));
+        assertEquals("ja", DiscordSourceLanguage.resolve("auto", "こんにちは <@123456789012345678>",
+                SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("", DiscordSourceLanguage.resolve("auto", "🙂 https://example.org",
+                SourceLanguageDetector.class.getClassLoader()));
+        assertEquals("", DiscordSourceLanguage.resolve("", "<@123456789012345678> @here",
+                SourceLanguageDetector.class.getClassLoader()));
+    }
+
+    @Test void retryRetainsTheConfiguredSourceLanguage() throws Exception {
+        var observedLanguages = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var retried = new java.util.concurrent.CountDownLatch(2);
+        var executor = Executors.newSingleThreadScheduledExecutor();
+        var queue = new BoundedPublishRetryQueue(1, 3, (request, sourceLanguage) -> {
+            observedLanguages.add(sourceLanguage);
+            retried.countDown();
+            if (observedLanguages.size() == 1) {
+                return CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                        com.github.ucchyocean.lunachat.api.PublishStatus.UNAVAILABLE, null, true, "UNAVAILABLE"));
+            }
+            return CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.api.ExternalPublishResult(
+                    com.github.ucchyocean.lunachat.api.PublishStatus.ACCEPTED, java.util.UUID.randomUUID(), false, "ACCEPTED"));
+        }, executor, Clock.systemUTC());
+        var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
+                new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "retry"),
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.External("lunabridge:discord", "456", "Alice"),
+                "hello", Instant.now(), Duration.ofMinutes(5));
+
+        assertTrue(queue.submit(request, "ja-JP"));
+        assertTrue(retried.await(3, TimeUnit.SECONDS));
+        assertEquals(List.of("ja-JP", "ja-JP"), observedLanguages);
+        queue.close();
+    }
+
+    @Test void legacyGatewayFallbackUsesOneArgumentPublisher() {
+        AtomicInteger oldCalls = new AtomicInteger();
+        MessageGateway gateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
+                new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("publishExternal") && arguments.length == 1) {
+                        oldCalls.incrementAndGet();
+                        return CompletableFuture.completedFuture(com.github.ucchyocean.lunachat.api.ExternalPublishResult.rejected(
+                                com.github.ucchyocean.lunachat.api.PublishStatus.FORBIDDEN, false, "test"));
+                    }
+                    return null;
+                });
+        var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
+                new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "123"),
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.External("lunabridge:discord", "456", "Alice"),
+                "hello", Instant.now(), Duration.ofMinutes(5));
+
+        assertNull(DiscordConnector.resolveSourceLanguagePublishMethod(LegacyGateway.class));
+        assertNotNull(DiscordConnector.publishExternalWithLanguage(gateway, request, "ja-JP", null));
+        assertEquals(1, oldCalls.get());
+    }
+
+    @Test void apiV12PublisherReceivesConfiguredSourceLanguage() {
+        java.util.concurrent.atomic.AtomicReference<String> observedLanguage = new java.util.concurrent.atomic.AtomicReference<>();
+        MessageGateway gateway = (MessageGateway) Proxy.newProxyInstance(MessageGateway.class.getClassLoader(),
+                new Class<?>[]{MessageGateway.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("publishExternal") && arguments.length == 2) {
+                        observedLanguage.set((String) arguments[1]);
+                        return CompletableFuture.completedFuture(com.github.ucchyocean.lunachat.api.ExternalPublishResult.rejected(
+                                com.github.ucchyocean.lunachat.api.PublishStatus.FORBIDDEN, false, "test"));
+                    }
+                    return null;
+                });
+        var request = new com.github.ucchyocean.lunachat.api.ExternalMessageRequest(
+                new com.github.ucchyocean.lunachat.api.ChannelId("550e8400-e29b-41d4-a716-446655440000"),
+                new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", "456"),
+                new com.github.ucchyocean.lunachat.api.MessageAuthor.External("lunabridge:discord", "456", "Alice"),
+                "こんにちは", Instant.now(), Duration.ofMinutes(5));
+        var method = DiscordConnector.resolveSourceLanguagePublishMethod(MessageGateway.class);
+
+        assertNotNull(method);
+        assertNotNull(DiscordConnector.publishExternalWithLanguage(gateway, request, "ja", method));
+        assertEquals("ja", observedLanguage.get());
+    }
+
+    private interface LegacyGateway {
+        Object publishExternal(com.github.ucchyocean.lunachat.api.ExternalMessageRequest request);
     }
 
     private static LunaChatIntegrationApi api(RuntimeRole role, Set<Capability> capabilities) {

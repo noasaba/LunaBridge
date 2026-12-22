@@ -16,7 +16,7 @@ Supported topologies:
 Both bridge artifacts consume the Frozen LunaChat Integration API v1:
 
 ```text
-com.github.ucchyocean:lunachat-api:1.0.0-SNAPSHOT
+com.github.ucchyocean:lunachat-api:1.4.0
 ```
 
 The API is a `compileOnly`/provided contract and is never shaded into LunaBridge. LunaBridge discovers it through Bukkit `ServicesManager` on standalone Paper and through LunaChat's `LunaChatApiProvider.current()` on Velocity. The expected roles are respectively `STANDALONE_AUTHORITY` and `NETWORK_AUTHORITY`; network edges are rejected before JDA starts.
@@ -43,12 +43,19 @@ For a local LunaChat checkout whose API artifact has not been installed to a Mav
 
 ```text
 ./gradlew clean test assemble --rerun-tasks \
-  -PlunaChatApiJar=/path/to/lunachat-api-1.0.0-SNAPSHOT.jar
+  -PlunaChatApiJar=/path/to/lunachat-api-1.4.0.jar
 ```
 
 Minecraft legacy color and decoration codes are removed at the Discord presentation boundary; the Frozen API message and Minecraft rendering remain untouched.
 Minecraft-to-Discord text can be customized with `discord.minecraft-chat-format`
 using `{channel}`, `{username}`, `{message}`, and `{japanized}` placeholders.
+When LunaChat API 1.3 context events are available, a `ja` translation supplied
+by LunaChat is appended to the message placeholder as `original (translation)`;
+the existing Japanize suffix remains separate. Older API runtimes keep the
+legacy observer and original-only output.
+Discord-to-Minecraft mappings use `source-language=auto` by default: LunaChat's
+local API detector supplies `ja`/`en` when it can, while explicit BCP 47 tags
+override detection. Ambiguous input is published without language metadata.
 
 ## Quick setup
 
@@ -61,4 +68,6 @@ lunabridge doctor
 
 `setup` resolves the name once through the Frozen API, refuses channels that do not accept external messages, persists only the stable `ChannelId`, and applies the mapping without reconnecting JDA. Its Discord test is reported as queued only when the gateway is ready, the channel exists in JDA's cache, the bot can talk there, and the bounded outbound queue accepts it. On Velocity, `setup` and `doctor` are available to the console and players with `lunabridge.admin`.
 
-The product version is `0.3.0-beta.29`, generated from `gradle.properties`.
+The product version is `0.3.0-beta.38`, generated from `gradle.properties`.
+
+Gradle accepts `-PlunaChatApiJar=...` and `-PsvsyncApiJar=...` for explicit API JARs. Otherwise it prefers available built API artifacts from sibling LunaChat and SuperVanish checkouts, then resolves the Maven coordinates.

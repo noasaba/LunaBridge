@@ -4,7 +4,6 @@ import com.github.ucchyocean.lunachat.api.LunaChatApiProvider;
 import com.github.ucchyocean.lunachat.api.LunaChatIntegrationApi;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.github.ucchyocean.lunachat.api.Subscription;
-import com.noasaba.svsync.api.VisibilityChange;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
@@ -24,6 +23,7 @@ import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import dev.lunabridge.discord.AuthorityValidation;
+import dev.lunabridge.discord.AcceptedMessageObserver;
 import dev.lunabridge.discord.BridgeAdministration;
 import dev.lunabridge.discord.DiscordConnector;
 import dev.lunabridge.discord.PlayerDirectory;
@@ -126,7 +126,7 @@ public final class LunaBridgeVelocityPlugin {
             startedDiscord = DiscordConnector.start(api, players,
                     BridgeAdministration.routableSettings(api, settings.discord), logger);
             DiscordConnector relayTarget = startedDiscord;
-            startedSubscription = api.messages().observeAcceptedMessages(relayTarget::relayMinecraft);
+            startedSubscription = AcceptedMessageObserver.subscribe(api.messages(), relayTarget::relayMinecraft);
             discord = startedDiscord;
             subscription = startedSubscription;
             bridgeStarted = true;
@@ -212,14 +212,14 @@ public final class LunaBridgeVelocityPlugin {
         return Map.of("player", player, "uuid", uuid.toString(), "from", from, "server", server);
     }
 
-    private void visibilityChanged(VisibilityChange change) {
-        if (change.visibility() == com.noasaba.svsync.api.Visibility.HIDDEN) {
+    private void visibilityChanged(SVSyncVisibilityProvider.Change change) {
+        if (change.visibility() == SVSyncVisibilityProvider.Visibility.HIDDEN) {
             lastKnownPublic.put(change.playerId(), false);
             pendingInitialJoins.remove(change.playerId());
             pendingSwitches.remove(change.playerId());
             return;
         }
-        if (change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC) {
+        if (change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC) {
             lastKnownPublic.put(change.playerId(), true);
         }
         if (shouldCompletePendingPresence(change)) {
@@ -238,13 +238,16 @@ public final class LunaBridgeVelocityPlugin {
         }).schedule();
     }
 
-    static boolean shouldNotifyReappear(VisibilityChange change) {
-        return change.connected() && change.isExplicitReappear();
+    static boolean shouldNotifyReappear(SVSyncVisibilityProvider.Change change) {
+        return change.connected()
+                && change.previousVisibility() == SVSyncVisibilityProvider.Visibility.HIDDEN
+                && change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC;
     }
 
-    static boolean shouldCompletePendingPresence(VisibilityChange change) {
-        return change.connected() && change.previousVisibility() == com.noasaba.svsync.api.Visibility.UNKNOWN
-                && change.visibility() == com.noasaba.svsync.api.Visibility.PUBLIC;
+    static boolean shouldCompletePendingPresence(SVSyncVisibilityProvider.Change change) {
+        return change.connected()
+                && change.previousVisibility() == SVSyncVisibilityProvider.Visibility.UNKNOWN
+                && change.visibility() == SVSyncVisibilityProvider.Visibility.PUBLIC;
     }
 
     private void notifyJoinAfterSVSyncState(UUID playerId, Map<String, String> values, int attempt) {
@@ -320,7 +323,14 @@ public final class LunaBridgeVelocityPlugin {
     }
 
     private boolean isListedAsPublic(UUID playerId) {
-        return isPublic(playerId);
+        if (svsync == null) return true;
+        return shouldListPlayer(true, svsync.isOperational(), svsync.visibility(playerId),
+                lastKnownPublic.get(playerId));
+    }
+
+    static boolean shouldListPlayer(boolean svsyncInstalled, boolean apiOperational,
+                                    SVSyncVisibilityProvider.Visibility visibility, Boolean lastKnownPublic) {
+        return !svsyncInstalled || isPublicState(apiOperational, visibility, lastKnownPublic);
     }
 
     static boolean isPublicState(boolean operational, SVSyncVisibilityProvider.Visibility visibility,

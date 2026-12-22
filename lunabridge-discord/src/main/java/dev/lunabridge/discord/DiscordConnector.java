@@ -4,6 +4,7 @@ import com.github.ucchyocean.lunachat.api.AcceptedMessage;
 import com.github.ucchyocean.lunachat.api.ExternalMessageRequest;
 import com.github.ucchyocean.lunachat.api.ExternalPublishResult;
 import com.github.ucchyocean.lunachat.api.LunaChatIntegrationApi;
+import com.github.ucchyocean.lunachat.api.MessageGateway;
 import com.github.ucchyocean.lunachat.api.MessageAuthor;
 import com.github.ucchyocean.lunachat.api.OriginKind;
 import net.dv8tion.jda.api.JDA;
@@ -30,6 +31,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Locale;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
@@ -42,6 +46,8 @@ public final class DiscordConnector implements AutoCloseable {
     private static final int MAX_OUTBOUND = 256;
     private static final int MAX_PUBLISH_PENDING = 256;
     private static final int MAX_PUBLISH_ATTEMPTS = 5;
+    private static final Method SOURCE_LANGUAGE_PUBLISH_METHOD =
+            resolveSourceLanguagePublishMethod(MessageGateway.class);
 
     private final LunaChatIntegrationApi lunaChat;
     private final PlayerDirectory players;
@@ -51,6 +57,8 @@ public final class DiscordConnector implements AutoCloseable {
     private final MessageReceiptCache receipts = new MessageReceiptCache(4_096, Duration.ofHours(24), Clock.systemUTC());
     private final AtomicInteger outboundInFlight = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean legacyLanguageWarningLogged = new AtomicBoolean();
+    private final AtomicBoolean detectorWarningLogged = new AtomicBoolean();
     private final Object completionMonitor = new Object();
     private final List<PendingOutbound> pendingUntilReady = new ArrayList<>();
     private final ScheduledExecutorService retryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -97,6 +105,7 @@ public final class DiscordConnector implements AutoCloseable {
             });
             if (jda.getStatus() == JDA.Status.CONNECTED) result.markReady();
             synchronizePlayersSlashCommand(jda, settings, logger);
+            result.updateExternalTranslationDemand();
             logger.info("LunaBridge Discord gateway started as the platform-independent connector.");
             return result;
         } catch (RuntimeException failed) {
@@ -108,7 +117,9 @@ public final class DiscordConnector implements AutoCloseable {
 
     private static DiscordConnector disabled(LunaChatIntegrationApi api, PlayerDirectory players,
                                              DiscordSettings settings, Logger logger) {
-        return new DiscordConnector(api, players, settings, logger, null);
+        DiscordConnector connector = new DiscordConnector(api, players, settings, logger, null);
+        connector.updateExternalTranslationDemand();
+        return connector;
     }
 
     public void reconfigure(DiscordSettings updated) {
@@ -118,7 +129,12 @@ public final class DiscordConnector implements AutoCloseable {
         boolean slashModeChanged = playersSlashEnabled(settings) != playersSlashEnabled(updated);
         settings = updated;
         lunaChannelToDiscordChannels = reverseMappings(updated);
+        updateExternalTranslationDemand();
         if (slashModeChanged && jda != null) synchronizePlayersSlashCommand(jda, updated, logger);
+    }
+
+    private void updateExternalTranslationDemand() {
+        ExternalTranslationDemandRegistration.update(lunaChat, settings, hasGateway(), logger);
     }
 
     public boolean hasGateway() { return jda != null && !closed.get(); }
@@ -134,26 +150,57 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     public void relayMinecraft(AcceptedMessage message) {
+        relayMinecraft(new AcceptedMessageObserver.Delivery(message, "", Map.of()));
+    }
+
+    public void relayMinecraft(AcceptedMessageObserver.Delivery delivery) {
+        AcceptedMessage message = delivery.message();
         if (closed.get() || message.origin().kind() != OriginKind.MINECRAFT) return;
         List<String> channelIds = lunaChannelToDiscordChannels.get(message.channelId().value());
         if (channelIds == null || channelIds.isEmpty() || !receipts.markIfNew(message.messageId())) return;
         String template = settings.option("discord.minecraft-chat-format",
                 DiscordSettings.DEFAULT_MINECRAFT_CHAT_FORMAT);
-        String text = DiscordText.suppressMentions(minecraftRelayText(message, template));
+        String text = DiscordText.suppressMentions(minecraftRelayText(message, template,
+                translationForDiscord(delivery.sourceLanguage(), delivery.translations())));
         boolean accepted = false;
         for (String channelId : channelIds) accepted |= send(text, channelId, false);
         if (!accepted) receipts.forget(message.messageId());
     }
 
     static String minecraftRelayText(AcceptedMessage message, String template) {
+        return minecraftRelayText(message, template, "");
+    }
+
+    static String minecraftRelayText(AcceptedMessage message, String template, String translation) {
         String channelName = DiscordText.stripMinecraftLegacyFormatting(message.channelName());
         String author = DiscordText.stripMinecraftLegacyFormatting(authorName(message));
         MinecraftChatParts content = splitMinecraftContent(message.content());
+        String safeTranslation = translation == null ? ""
+                : DiscordText.stripMinecraftLegacyFormatting(translation).trim();
+        String translatedMessage = safeTranslation.isBlank() || safeTranslation.equalsIgnoreCase(content.message().trim())
+                ? content.message()
+                : content.message() + " (" + safeTranslation + ")";
         return format(template, Map.of(
                 "channel", channelName,
                 "username", author,
-                "message", content.message(),
+                "message", translatedMessage,
                 "japanized", content.japanized()));
+    }
+
+    static String translationForDiscord(String sourceLanguage, Map<String, String> translations) {
+        if (translations == null || translations.isEmpty() || "ja".equals(language(sourceLanguage))) return "";
+        return translations.entrySet().stream()
+                .filter(entry -> "ja".equals(language(entry.getKey())))
+                .map(Map.Entry::getValue)
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .findFirst()
+                .orElse("");
+    }
+
+    private static String language(String languageTag) {
+        if (languageTag == null || languageTag.isBlank()) return "";
+        return Locale.forLanguageTag(languageTag.trim().replace('_', '-')).getLanguage().toLowerCase(Locale.ROOT);
     }
 
     private static MinecraftChatParts splitMinecraftContent(String content) {
@@ -208,6 +255,7 @@ public final class DiscordConnector implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        updateExternalTranslationDemand();
         pendingUntilReady().forEach(ignored -> release());
         publishRetries.close();
         closeJda(jda, logger);
@@ -248,17 +296,42 @@ public final class DiscordConnector implements AutoCloseable {
                     new com.github.ucchyocean.lunachat.api.ExternalMessageIdentity("lunabridge:discord", event.getMessageId()),
                     new MessageAuthor.External("lunabridge:discord", event.getAuthor().getId(), displayName),
                     content, Instant.now(), Duration.ofMinutes(5));
-            if (!publishRetries.submit(request)) logger.warn("LunaBridge Discord publish queue is full or closing");
+            String sourceLanguage = resolveDiscordSourceLanguage(messageContent,
+                    mappedDiscordChannelId(settings, event.getChannel().getId(), parentChannelId(event)));
+            if (!publishRetries.submit(request, sourceLanguage)) logger.warn("LunaBridge Discord publish queue is full or closing");
         } catch (IllegalArgumentException invalid) {
             logger.warn("Rejected invalid Discord bridge message: {}", invalid.getMessage());
         }
     }
 
-    private CompletionStage<ExternalPublishResult> publishExternalWithDiagnostics(ExternalMessageRequest request) {
-        logger.info("LunaBridge external publish request: {}", externalPublishRequestDiagnostic(request));
+    private String resolveDiscordSourceLanguage(String message, String discordChannelId) {
+        String configured = settings.sourceLanguageForDiscordChannel(discordChannelId);
+        try {
+            return DiscordSourceLanguage.resolve(configured, message, MessageGateway.class.getClassLoader());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            if (detectorWarningLogged.compareAndSet(false, true)) {
+                logger.warn("LunaChat source-language detector is unavailable; publishing without language metadata.");
+            }
+            return "";
+        }
+    }
+
+    private CompletionStage<ExternalPublishResult> publishExternalWithDiagnostics(
+            ExternalMessageRequest request, String sourceLanguage) {
+        logger.info("LunaBridge external publish request: {} sourceLanguage={}",
+                externalPublishRequestDiagnostic(request), sourceLanguage.isBlank() ? "unspecified" : sourceLanguage);
         CompletionStage<ExternalPublishResult> stage;
         try {
-            stage = lunaChat.messages().publishExternal(request);
+            Method languageMethod = SOURCE_LANGUAGE_PUBLISH_METHOD;
+            if (languageMethod == null) {
+                if (!sourceLanguage.isBlank() && legacyLanguageWarningLogged.compareAndSet(false, true)) {
+                    logger.warn("LunaChat API {} does not support Discord source-language; messages will be published without translation metadata",
+                            lunaChat.apiVersion());
+                }
+                stage = lunaChat.messages().publishExternal(request);
+            } else {
+                stage = publishExternalWithLanguage(lunaChat.messages(), request, sourceLanguage, languageMethod);
+            }
         } catch (RuntimeException failure) {
             logger.warn("LunaBridge external publish threw before admission: {}", externalPublishRequestDiagnostic(request), failure);
             throw failure;
@@ -278,6 +351,30 @@ public final class DiscordConnector implements AutoCloseable {
         return stage;
     }
 
+    static Method resolveSourceLanguagePublishMethod(Class<?> gatewayType) {
+        try {
+            return gatewayType.getMethod("publishExternal", ExternalMessageRequest.class, String.class);
+        } catch (NoSuchMethodException unavailable) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static CompletionStage<ExternalPublishResult> publishExternalWithLanguage(
+            MessageGateway gateway, ExternalMessageRequest request, String sourceLanguage, Method languageMethod) {
+        if (languageMethod == null || sourceLanguage.isBlank()) return gateway.publishExternal(request);
+        try {
+            return (CompletionStage<ExternalPublishResult>) languageMethod.invoke(gateway, request, sourceLanguage);
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException("LunaChat source-language publish method is inaccessible", failure);
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException("LunaChat source-language publish failed", cause);
+        }
+    }
+
     static String externalPublishRequestDiagnostic(ExternalMessageRequest request) {
         return "channelId=" + request.channelId().value()
                 + " identity=" + request.identity().namespace() + ":" + request.identity().value();
@@ -292,12 +389,18 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     static String externalContent(String messageContent, List<String> imageUrls) {
-        String urls = imageUrls.stream().filter(url -> !url.isBlank()).distinct()
-                .collect(java.util.stream.Collectors.joining(" "));
+        StringBuilder safeUrls = new StringBuilder();
+        for (String url : imageUrls.stream().filter(value -> !value.isBlank()).distinct().toList()) {
+            int separatorLength = safeUrls.isEmpty() ? 0 : 1;
+            if (url.length() > DiscordText.MAX_LENGTH - safeUrls.length() - separatorLength) continue;
+            if (separatorLength != 0) safeUrls.append(' ');
+            safeUrls.append(url);
+        }
+        String urls = safeUrls.toString();
         if (urls.isEmpty()) return DiscordText.fit(messageContent);
         if (messageContent.isBlank()) return DiscordText.fit(urls);
-        if (urls.length() >= DiscordText.MAX_LENGTH) return DiscordText.fit(urls);
         int messageLimit = DiscordText.MAX_LENGTH - urls.length() - 1;
+        if (messageLimit < 1) return urls;
         return DiscordText.fit(messageContent, messageLimit) + " " + urls;
     }
 
@@ -323,6 +426,15 @@ public final class DiscordConnector implements AutoCloseable {
         String direct = settings.discordChannelToLunaChatChannelId().get(channelId);
         return direct != null ? direct : parentChannelId == null ? null
                 : settings.discordChannelToLunaChatChannelId().get(parentChannelId);
+    }
+
+    static String mappedDiscordChannelId(DiscordSettings settings, String channelId, String parentChannelId) {
+        return settings.discordChannelToLunaChatChannelId().containsKey(channelId) || parentChannelId == null
+                ? channelId : parentChannelId;
+    }
+
+    private static String parentChannelId(MessageReceivedEvent event) {
+        return event.getChannelType().isThread() ? parentChannelId(event.getChannel().asThreadChannel()) : null;
     }
 
     static String parentChannelId(ThreadChannel thread) {
@@ -473,13 +585,13 @@ public final class DiscordConnector implements AutoCloseable {
     }
 
     public static boolean textPlayersEnabled(DiscordSettings settings) {
-        String mode = settings.option("discord.commands.players.mode", "both").toLowerCase();
+        String mode = settings.option("discord.commands.players.mode", "both").trim().toLowerCase(Locale.ROOT);
         return Boolean.parseBoolean(settings.option("discord.text-commands.enabled", "true"))
                 && ("text".equals(mode) || "both".equals(mode));
     }
 
     public static boolean playersSlashEnabled(DiscordSettings settings) {
-        String mode = settings.option("discord.commands.players.mode", "both").toLowerCase();
+        String mode = settings.option("discord.commands.players.mode", "both").trim().toLowerCase(Locale.ROOT);
         return "slash".equals(mode) || "both".equals(mode);
     }
 
@@ -487,13 +599,26 @@ public final class DiscordConnector implements AutoCloseable {
         return settings.discordChannelToLunaChatChannelId().containsKey(channelId);
     }
 
-    private static String format(String template, Map<String, String> placeholders) {
-        String result = template;
-        for (Map.Entry<String, String> entry : placeholders.entrySet()) {
-            result = result.replace("{{" + entry.getKey() + "}}", entry.getValue())
-                    .replace("{" + entry.getKey() + "}", entry.getValue());
+    static String format(String template, Map<String, String> placeholders) {
+        StringBuilder result = new StringBuilder(template.length());
+        for (int index = 0; index < template.length();) {
+            boolean doubled = template.startsWith("{{", index);
+            if (doubled || template.charAt(index) == '{') {
+                int keyStart = index + (doubled ? 2 : 1);
+                String closing = doubled ? "}}" : "}";
+                int keyEnd = template.indexOf(closing, keyStart);
+                if (keyEnd >= 0) {
+                    String replacement = placeholders.get(template.substring(keyStart, keyEnd));
+                    if (replacement != null) {
+                        result.append(replacement);
+                        index = keyEnd + closing.length();
+                        continue;
+                    }
+                }
+            }
+            result.append(template.charAt(index++));
         }
-        return result;
+        return result.toString();
     }
 
     private static String authorName(AcceptedMessage message) {

@@ -1,5 +1,5 @@
 # LunaBridge-Paper owns the standalone Discord connector, never Minecraft chat or network transport.
-config-version: 5
+config-version: 7
 discord:
   token: "PUT_DISCORD_BOT_TOKEN_HERE"
   # Absolute path, or a path relative to this plugin directory. Takes precedence over token.
@@ -22,3 +22,4 @@ discord:
 bridges:
   # "123456789012345678":
   #   lunachat-channel-id: "550e8400-e29b-41d4-a716-446655440000"
+  #   source-language: "auto" # Local ja/en detection, or an explicit BCP 47 source-language override.
